@@ -1,0 +1,1273 @@
+---
+title: "Figure 5 / Extended Figures S5–S6, scores — Proliferative Exhaustion Score (PES) from readout–age correlations and cross-line consistency in NESCs, astrocytes and hMOs"
+author: "Cora, Virginia (MERLN)"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+*Set global knitr chunk options.*
+
+```{r knitr-options, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+```
+
+# Overview
+
+One workflow, run identically for all three cell types:
+
+1. load the raw CSVs,
+2. correlate **every individual readout** with replicative age and rank them,
+3. ask whether each readout behaves the same way in every cell line,
+4. combine the two into a **Proliferative Exhaustion Score (PES)** and apply it
+   to every cell line.
+
+Readouts are kept **individual throughout**. `category` and `group` are carried
+only to colour the figures; they never pool readouts in the PES itself.
+
+The per-cell-type blocks under *Data* are copied verbatim from
+`NESC_Final_v3.Rmd`, `ASC_Final_v3.Rmd` and `MO_Final_v3.Rmd`, so theme,
+palettes, display names, feature filters and category map are identical to the
+parent analyses. The only edit is the path to the CSV.
+
+Figure legends and the Materials and Methods text are in
+`PES/PES_legend_methods_results_discussion.docx`.
+
+# Setup
+
+## Libraries
+
+*Load the packages used for wrangling, plotting and panel assembly.*
+
+```{r libraries}
+library(tidyverse)
+library(patchwork)
+library(scales)
+library(grid)
+library(ggh4x)
+library(cowplot)
+```
+
+## Paths, constants and palettes
+
+*Define input and output paths, cell-line labels and colour palettes.*
+
+```{r paths}
+FIG5_IN <- c(
+  NESC = "../02_integration/nesc/processed_data/datasets/nesc_z_finalfig_formatted.csv",
+  ASC  = "../02_integration/asc/processed_data/datasets/asc_z_finalfig_formatted.csv",
+  MO   = "../02_integration/mo/processed_data/datasets/mo_z_finalfig_formatted.csv"
+)
+
+fig5_in <- function(cell) {
+  path <- unname(FIG5_IN[[cell]])
+  if (!file.exists(path))
+    stop("Stage-2 input missing for ", cell, ": ", path,
+         "\n  Run 02_integration/", tolower(cell), " first.", call. = FALSE)
+  path
+}
+
+FIG_PDF <- "processed_data/figures/PDF"
+FIG_PNG <- "processed_data/figures/PNG"
+RES_DIR <- "processed_data/results"
+for (d in c(FIG_PDF, FIG_PNG, RES_DIR))
+  dir.create(d, recursive = TRUE, showWarnings = FALSE)
+
+CELLS     <- c("NESC", "ASC", "MO")
+AGE_COLS  <- c("YOUNG" = "#95caa6", "AGED" = "#d1495b")
+LINE_LABELS <- c("A13" = "HT", "T4GC" = "PD1 GC",
+                 "T4M" = "PD1", "338" = "PD2")
+LINE_COLS <- c("HT" = "#0072B2", "PD1 GC" = "#E69F00",
+               "PD1" = "#009E73", "PD2" = "#CC79A7")
+LINE_SHP  <- c("HT" = 21, "PD1 GC" = 22, "PD1" = 23, "PD2" = 24)
+
+A4_W <- 24.1 / 2.54
+A4_H <- 16.0 / 2.54
+
+set.seed(1)
+
+CELLDATA <- list()
+```
+
+## Helper functions
+
+*Define the per-readout preparation and plot-saving helpers.*
+
+```{r helpers}
+log_pos <- function(x) { out <- rep(NA_real_, length(x)); ok <- is.finite(x) & x > 0; out[ok] <- log(x[ok]); out }
+IMAGING <- c("icc", "betagal", "livecell")
+
+prepare <- function(df, fcat, lines) {
+  df %>%
+    mutate(Score = ifelse(tolower(as.character(Modality)) %in% IMAGING, log_pos(Score), Score)) %>%
+    mutate(Modality = as.character(Modality),
+           Line     = factor(unname(LINE_LABELS[as.character(Line)]),
+                              levels = unname(LINE_LABELS[lines]))) %>%
+    left_join(fcat %>% mutate(Modality = as.character(Modality)),
+              by = c("feature", "Modality")) %>%
+    filter(!is.na(category)) %>%
+    group_by(Sample, Line, Age, Modality, feature, category, group) %>%
+    summarise(Score = mean(Score, na.rm = TRUE), .groups = "drop")
+}
+
+save_plot <- function(plot, name, width, height) {
+  ggsave(file.path(FIG_PDF, paste0(name, ".pdf")), plot,
+         width = width, height = height, units = "in", device = cairo_pdf)
+  ggsave(file.path(FIG_PNG, paste0(name, ".png")), plot,
+         width = width, height = height, units = "in", dpi = 400, bg = "white")
+  message("Saved: ", name)
+}
+```
+
+# Data
+
+Each block defines one cell type's theme, palettes, display names and category
+map, loads its CSV, and stores the prepared table in `CELLDATA`. The blocks
+deliberately reuse object names (`icc_rename`, `group_colors`, ...), so each one
+stores what it needs before the next overwrites them.
+
+## Per-cell-type loading
+
+### NESC
+
+*Load NESC readouts with their display names and category map.*
+
+```{r data-NESC}
+theme_nesc <- function(base_size = 11) {
+  theme_bw(base_size = base_size) %+replace%
+    theme(
+      panel.grid.minor  = element_blank(),
+      panel.grid.major  = element_line(color = "grey92", linewidth = 0.3),
+      panel.border      = element_rect(color = "grey30", fill = NA, linewidth = 0.6),
+      axis.ticks        = element_line(color = "grey30", linewidth = 0.4),
+      axis.text         = element_text(color = "grey10", size = base_size - 1),
+      axis.title        = element_text(color = "grey10", size = base_size),
+      plot.title        = element_text(size  = base_size + 1, face = "bold",
+                                       hjust = 0.5, margin = margin(b = 6)),
+      legend.key.size   = unit(0.45, "cm"),
+      legend.text       = element_text(size = base_size - 2),
+      legend.title      = element_text(size = base_size - 1, face = "bold"),
+      strip.background  = element_rect(fill = "grey96", color = "grey50"),
+      strip.text        = element_text(size = base_size - 1, face = "bold"),
+      plot.margin       = margin(8, 8, 8, 8)
+    )
+}
+
+theme_set(theme_nesc())
+
+cond_colors <- c(
+  "HT YOUNG" = "#b9d987",
+  "HT AGED"  = "#1B7837",
+  "GC YOUNG" = "#f4a9c4",
+  "GC AGED"  = "#8b1c62",
+  "PD YOUNG" = "#74acd0",
+  "PD AGED"  = "#2166AC"
+)
+
+effect_colors <- c(
+  "HT_age_contrast" = "#1b9e77",
+  "PD_baseline"     = "#d95f02",
+  "interaction"     = "#7570b3"
+)
+
+cond_levels <- c("HT YOUNG", "HT AGED", "GC YOUNG", "GC AGED", "PD YOUNG", "PD AGED")
+
+icc_rename <- c(
+  "X53BP1_foci_per_nucleus"                 = "53BP1 foci per nucleus",
+  "H2AX_foci_per_nucleus"                   = "\u03b3H2AX foci per nucleus",
+  "KI67_n_positive_cells_per_nucleus"       = "Ki-67+ nuclei",
+  "CC3_n_positive_cells_per_nucleus"        = "CC3+ nuclei",
+  "LAMINB1_area_per_nuclear_area"           = "Lamin B1 area",
+  "DAPI_area_px_per_nucleus"                = "Nuclear area",
+  "TOM20_area_px_per_nucleus"               = "TOM20 area",
+  "Link_per_SkelPixel"                      = "Mitochondrial links per skeleton",
+  "SOX2_area_per_nuclear_area"              = "SOX2 area",
+  "FOXA2_area_per_nuclear_area"             = "FOXA2 area"
+)
+
+rna_rename <- c(
+  "Telomerase_activity"       = "Telomerase activity",
+  "LMNB1_expression"          = "LMNB1",
+  "Stem identity"             = "Stem Identity",
+  "Ventral midbrain identity" = "Ventral Midbrain Identity"
+)
+
+
+group_colors <- c(
+  "Senescence Hallmarks"     = "#4c78a8",
+  "Genome Stability"         = "#8da0cb",
+  "Cell Death"               = "#d1495b",
+  "Mitochondria & Autophagy" = "#f3722c",
+  "NESC Features"            = "#95caa6",
+  "Astrocyte Features"       = "#00798c",
+  "Dopaminergic Features"    = "#6a4c93",
+  "Lipid Metabolism"         = "#edae49"
+)
+
+
+make_group_strip <- function(colors, direction = "y") {
+  bg_list <- lapply(names(colors), function(nm) {
+    element_rect(fill = colors[nm], color = NA)
+  })
+  txt_list <- lapply(names(colors), function(nm) {
+    rgb_vals <- col2rgb(colors[nm])
+    lum <- (0.299 * rgb_vals[1] + 0.587 * rgb_vals[2] + 0.114 * rgb_vals[3]) / 255
+    txt_col <- ifelse(lum < 0.5, "white", "black")
+    element_text(color = txt_col, face = "bold", size = 8)
+  })
+  if (direction == "y") {
+    strip_themed(background_y = bg_list, text_y = txt_list)
+  } else {
+    strip_themed(background_x = bg_list, text_x = txt_list)
+  }
+}
+
+group_strip_y <- make_group_strip(group_colors, "y")
+
+all_categories <- c("Senescence", "SASP", "Cell Cycle", "Nuclear Lamina", "Nuclear Area", "DDR", "DDR GFAP+ Nuclei", "DDR TH+ Nuclei", "Chromatin State", "Telomeres", "Cell Death", "Mitochondria Content", "Mitochondria Network", "Mitochondria Morphology", "Mitochondrial Function", "Mitophagy", "Autophagy", "Stem Identity", "Ventral Midbrain Identity", "Astrocyte Content", "Astrocyte Branching", "DaN Content", "DaN Branching", "DaN Fragmentation", "Lipid Metabolism", "Sphingolipids", "Glycerophospholipids", "Glycerolipids", "Sterol lipids", "Prenol lipids", "Fatty acyls", "Other")
+
+category_groups <- tibble::tribble(
+  ~category, ~group,
+  "Senescence", "Senescence Hallmarks",
+  "SASP", "Senescence Hallmarks",
+  "Cell Cycle", "Senescence Hallmarks",
+  "Nuclear Lamina", "Senescence Hallmarks",
+  "Nuclear Area", "Senescence Hallmarks",
+  "DDR", "Genome Stability",
+  "DDR GFAP+ Nuclei", "Genome Stability",
+  "DDR TH+ Nuclei", "Genome Stability",
+  "Chromatin State", "Genome Stability",
+  "Telomeres", "Genome Stability",
+  "Cell Death", "Cell Death",
+  "Mitochondria Content", "Mitochondria & Autophagy",
+  "Mitochondria Network", "Mitochondria & Autophagy",
+  "Mitochondria Morphology", "Mitochondria & Autophagy",
+  "Mitochondrial Function", "Mitochondria & Autophagy",
+  "Mitophagy", "Mitochondria & Autophagy",
+  "Autophagy", "Mitochondria & Autophagy",
+  "Stem Identity", "NESC Features",
+  "Ventral Midbrain Identity", "NESC Features",
+  "Astrocyte Content", "Astrocyte Features",
+  "Astrocyte Branching", "Astrocyte Features",
+  "DaN Content", "Dopaminergic Features",
+  "DaN Branching", "Dopaminergic Features",
+  "DaN Fragmentation", "Dopaminergic Features",
+  "Lipid Metabolism", "Lipid Metabolism",
+  "Sphingolipids", "Lipid Metabolism",
+  "Glycerophospholipids", "Lipid Metabolism",
+  "Glycerolipids", "Lipid Metabolism",
+  "Sterol lipids", "Lipid Metabolism",
+  "Prenol lipids", "Lipid Metabolism",
+  "Fatty acyls", "Lipid Metabolism"
+)
+
+nesc_df <- read.csv(fig5_in("NESC"))
+
+nesc_df <- nesc_df %>%
+  mutate(
+    Condition_split_new = factor(Condition_split_new, levels = cond_levels),
+
+    Genotype = factor(Genotype, levels = c("HT", "GC", "PD")),
+    Age      = factor(Treatment, levels = c("YOUNG", "AGED")),
+
+    Modality = case_when(
+      tolower(Modality) == "icc"    ~ "ICC",
+      tolower(Modality) == "rnaseq" ~ "RNA",
+      TRUE                          ~ Modality
+    ) %>% factor(levels = c("ICC", "RNA")),
+  )
+
+all_rename <- c(icc_rename, rna_rename)
+nesc_df <- nesc_df %>%
+  mutate(feature = ifelse(feature %in% names(all_rename),
+                          all_rename[feature], feature))
+
+
+feature_category_icc <- tibble(
+  feature = unique(nesc_df$feature[nesc_df$Modality == "ICC"]),
+  category = case_when(
+    feature %in% c("53BP1 foci per nucleus",
+                   "\u03b3H2AX foci per nucleus")        ~ "DDR",
+    feature == "Ki-67+ nuclei"                   ~ "Cell Cycle",
+    feature == "CC3+ nuclei"           ~ "Cell Death",
+    feature == "Lamin B1 area" ~ "Nuclear Lamina",
+    feature == "Nuclear area"                   ~ "Nuclear Area",
+    feature == "TOM20 area"        ~ "Mitochondria Content",
+    feature == "Mitochondrial links per skeleton"           ~ "Mitochondria Network",
+    feature == "SOX2 area"         ~ "Stem Identity",
+    feature == "FOXA2 area"        ~ "Ventral Midbrain Identity",
+    TRUE                                        ~ "Other"
+  )
+)
+
+feature_category_rna <- tibble(
+  feature = unique(nesc_df$feature[nesc_df$Modality == "RNA"]),
+  category = case_when(
+    feature == "Chromatin organization"                   ~ "Chromatin State",
+    feature == "Cellular senescence"                      ~ "Senescence",
+    feature == "Cellular response to DNA damage stimulus" ~ "DDR",
+    feature == "Mitochondrion organization"               ~ "Mitochondrial Function",
+    feature == "Response to oxidative stress"             ~ "Mitochondrial Function",
+    feature == "Mitophagy"                                ~ "Mitophagy",
+    feature == "Macroautophagy"                           ~ "Autophagy",
+    feature == "Lipid metabolic process"                  ~ "Lipid Metabolism",
+    feature == "SASP"                                     ~ "SASP",
+    feature == "Telomerase activity"                      ~ "Telomeres",
+    feature == "LMNB1"                                    ~ "Nuclear Lamina",
+    feature == "Stem Identity"                            ~ "Stem Identity",
+    feature == "Ventral Midbrain Identity"                ~ "Ventral Midbrain Identity",
+    TRUE                                                  ~ "Other"
+  )
+)
+
+feature_category <- bind_rows(
+  mutate(feature_category_icc, Modality = "ICC"),
+  mutate(feature_category_rna, Modality = "RNA")
+) %>%
+  left_join(category_groups, by = "category") %>%
+  mutate(group = ifelse(is.na(group), "Other", group))
+
+CELLDATA[["NESC"]] <- list(
+  data         = prepare(nesc_df, feature_category, c("A13", "T4GC", "T4M", "338")),
+  group_colors = group_colors,
+  lines        = c("A13", "T4GC", "T4M", "338"))
+cat("NESC:", n_distinct(CELLDATA[["NESC"]]$data$Sample), "samples,",
+    n_distinct(CELLDATA[["NESC"]]$data$feature), "readouts\n")
+```
+
+### ASC
+
+*Load astrocyte readouts with their display names and category map.*
+
+```{r data-ASC}
+theme_asc <- function(base_size = 11) {
+  theme_bw(base_size = base_size) %+replace%
+    theme(
+      panel.grid.minor  = element_blank(),
+      panel.grid.major  = element_line(color = "grey92", linewidth = 0.3),
+      panel.border      = element_rect(color = "grey30", fill = NA, linewidth = 0.6),
+      axis.ticks        = element_line(color = "grey30", linewidth = 0.4),
+      axis.text         = element_text(color = "grey10", size = base_size - 1),
+      axis.title        = element_text(color = "grey10", size = base_size),
+      plot.title        = element_text(size  = base_size + 1, face = "bold",
+                                       hjust = 0.5, margin = margin(b = 6)),
+      legend.key.size   = unit(0.45, "cm"),
+      legend.text       = element_text(size = base_size - 2),
+      legend.title      = element_text(size = base_size - 1, face = "bold"),
+      strip.background  = element_rect(fill = "grey96", color = "grey50"),
+      strip.text        = element_text(size = base_size - 1, face = "bold"),
+      plot.margin       = margin(8, 8, 8, 8)
+    )
+}
+
+theme_set(theme_asc())
+
+cond_colors <- c(
+  "HT YOUNG" = "#b9d987",
+  "HT AGED"  = "#1B7837",
+  "PD YOUNG" = "#74acd0",
+  "PD AGED"  = "#2166AC"
+)
+
+effect_colors <- c(
+  "HT_age_contrast" = "#1b9e77",
+  "PD_baseline"     = "#d95f02",
+  "interaction"     = "#7570b3"
+)
+
+cond_levels <- c("HT YOUNG", "HT AGED", "PD YOUNG", "PD AGED")
+
+
+icc_rename <- c(
+  "a53BP1ByNc_mean"                    = "53BP1 area",
+  "Ki67ByNc_mean"                      = "Ki-67 area",
+  "BP21ByNuc_mean"                     = "p21 area",
+  "CC3ByNc_mean"                       = "CC3 area",
+  "AreaLamin_over_AreaNuclei"          = "Lamin B1 area",
+  "MitoArea_per_nucleus"               = "TOM20 area",
+  "MitoBodycountByMitocount_mean"      = "Mitochondrial bodies per mitochondrion",
+  "MitoShapeBySurface_mean"            = "Mitochondrial shape index",
+  "TotalLinkCount_per_skel"            = "Mitochondrial links per skeleton"
+)
+
+betagal_rename <- c(
+  "betaGalAreaTotal_mean"    = "SA-\u03b2-gal area",
+  "NucAreaTotal_norm_mean"   = "Nuclear area"
+)
+
+livecell_rename <- c(
+  "Mitophagy_fraction_area" = "Mitophagy fraction"
+)
+
+
+group_colors <- c(
+  "Senescence Hallmarks"     = "#4c78a8",
+  "Genome Stability"         = "#8da0cb",
+  "Cell Death"               = "#d1495b",
+  "Mitochondria & Autophagy" = "#f3722c",
+  "NESC Features"            = "#95caa6",
+  "Astrocyte Features"       = "#00798c",
+  "Dopaminergic Features"    = "#6a4c93",
+  "Lipid Metabolism"         = "#edae49"
+)
+
+make_group_strip <- function(colors, direction = "y") {
+  bg_list <- lapply(names(colors), function(nm) {
+    element_rect(fill = colors[nm], color = NA)
+  })
+  txt_list <- lapply(names(colors), function(nm) {
+    rgb_vals <- col2rgb(colors[nm])
+    lum <- (0.299 * rgb_vals[1] + 0.587 * rgb_vals[2] + 0.114 * rgb_vals[3]) / 255
+    txt_col <- ifelse(lum < 0.5, "white", "black")
+    element_text(color = txt_col, face = "bold", size = 8)
+  })
+  if (direction == "y") {
+    strip_themed(background_y = bg_list, text_y = txt_list)
+  } else {
+    strip_themed(background_x = bg_list, text_x = txt_list)
+  }
+}
+
+group_strip_y <- make_group_strip(group_colors, "y")
+
+all_categories <- c("Senescence", "SASP", "Cell Cycle", "Nuclear Lamina", "Nuclear Area", "DDR", "DDR GFAP+ Nuclei", "DDR TH+ Nuclei", "Chromatin State", "Telomeres", "Cell Death", "Mitochondria Content", "Mitochondria Network", "Mitochondria Morphology", "Mitochondrial Function", "Mitophagy", "Autophagy", "Stem Identity", "Ventral Midbrain Identity", "Astrocyte Content", "Astrocyte Branching", "DaN Content", "DaN Branching", "DaN Fragmentation", "Lipid Metabolism", "Sphingolipids", "Glycerophospholipids", "Glycerolipids", "Sterol lipids", "Prenol lipids", "Fatty acyls", "Other")
+
+category_groups <- tibble::tribble(
+  ~category, ~group,
+  "Senescence", "Senescence Hallmarks",
+  "SASP", "Senescence Hallmarks",
+  "Cell Cycle", "Senescence Hallmarks",
+  "Nuclear Lamina", "Senescence Hallmarks",
+  "Nuclear Area", "Senescence Hallmarks",
+  "DDR", "Genome Stability",
+  "DDR GFAP+ Nuclei", "Genome Stability",
+  "DDR TH+ Nuclei", "Genome Stability",
+  "Chromatin State", "Genome Stability",
+  "Telomeres", "Genome Stability",
+  "Cell Death", "Cell Death",
+  "Mitochondria Content", "Mitochondria & Autophagy",
+  "Mitochondria Network", "Mitochondria & Autophagy",
+  "Mitochondria Morphology", "Mitochondria & Autophagy",
+  "Mitochondrial Function", "Mitochondria & Autophagy",
+  "Mitophagy", "Mitochondria & Autophagy",
+  "Autophagy", "Mitochondria & Autophagy",
+  "Stem Identity", "NESC Features",
+  "Ventral Midbrain Identity", "NESC Features",
+  "Astrocyte Content", "Astrocyte Features",
+  "Astrocyte Branching", "Astrocyte Features",
+  "DaN Content", "Dopaminergic Features",
+  "DaN Branching", "Dopaminergic Features",
+  "DaN Fragmentation", "Dopaminergic Features",
+  "Lipid Metabolism", "Lipid Metabolism",
+  "Sphingolipids", "Lipid Metabolism",
+  "Glycerophospholipids", "Lipid Metabolism",
+  "Glycerolipids", "Lipid Metabolism",
+  "Sterol lipids", "Lipid Metabolism",
+  "Prenol lipids", "Lipid Metabolism",
+  "Fatty acyls", "Lipid Metabolism"
+)
+
+asc_df <- read.csv(fig5_in("ASC"))
+
+asc_df <- asc_df %>%
+  filter(!feature %in% c(
+    "MitoPerimPixels_per_nucleus",
+    "MeanMitoVol_mean",
+    "LinksPerMitoMean_mean",
+    "TotMitoVolume_per_nucleus",
+    "MitoBodyPixels_per_nucleus"
+  ))
+
+asc_df <- asc_df %>%
+  mutate(
+    Condition_split_new = factor(Condition_split_new, levels = cond_levels),
+
+    Genotype = factor(sub(" .*", "", Condition_split_new),
+                      levels = c("HT","PD")),
+
+    Age = factor(sub(".* ", "", Condition_split_new),
+                 levels = c("YOUNG","AGED")),
+
+    Modality = case_when(
+      tolower(Modality) == "icc"      ~ "ICC",
+      tolower(Modality) == "betagal"  ~ "BetaGal",
+      tolower(Modality) == "livecell" ~ "LiveCell",
+      TRUE                            ~ Modality
+    ) %>% factor(levels = c("BetaGal", "ICC", "LiveCell")),
+
+  )
+
+all_rename <- c(icc_rename, betagal_rename, livecell_rename)
+asc_df <- asc_df %>%
+  mutate(feature = ifelse(feature %in% names(all_rename),
+                          all_rename[feature], feature))
+
+
+feature_category_icc <- tibble(
+  feature = unique(asc_df$feature[asc_df$Modality == "ICC"]),
+  category = case_when(
+    feature == "53BP1 area"                   ~ "DDR",
+    feature == "Ki-67 area"                   ~ "Cell Cycle",
+    feature == "p21 area"                     ~ "Senescence",
+    feature == "CC3 area"           ~ "Cell Death",
+    feature == "Lamin B1 area"                 ~ "Nuclear Lamina",
+    feature == "TOM20 area"            ~ "Mitochondria Content",
+    feature %in% c("Mitochondrial bodies per mitochondrion",
+                   "Mitochondrial shape index")        ~ "Mitochondria Morphology",
+    feature == "Mitochondrial links per skeleton"              ~ "Mitochondria Network",
+    TRUE                                                   ~ "Other"
+  )
+)
+
+feature_category_betagal <- tibble(
+  feature = unique(asc_df$feature[asc_df$Modality == "BetaGal"]),
+  category = case_when(
+    feature == "SA-\u03b2-gal area"  ~ "Senescence",
+    feature == "Nuclear area" ~ "Nuclear Area",
+    TRUE                      ~ "Other"
+  )
+)
+
+feature_category_livecell <- tibble(
+  feature = unique(asc_df$feature[asc_df$Modality == "LiveCell"]),
+  category = case_when(
+    feature == "Mitophagy fraction" ~ "Mitophagy",
+    TRUE                            ~ "Other"
+  )
+)
+
+feature_category <- bind_rows(
+  mutate(feature_category_icc,      Modality = "ICC"),
+  mutate(feature_category_betagal,  Modality = "BetaGal"),
+  mutate(feature_category_livecell, Modality = "LiveCell")
+) %>%
+  left_join(category_groups, by = "category") %>%
+  mutate(group = ifelse(is.na(group), "Other", group))
+
+CELLDATA[["ASC"]] <- list(
+  data         = prepare(asc_df, feature_category, c("A13", "338")),
+  group_colors = group_colors,
+  lines        = c("A13", "338"))
+cat("ASC:", n_distinct(CELLDATA[["ASC"]]$data$Sample), "samples,",
+    n_distinct(CELLDATA[["ASC"]]$data$feature), "readouts\n")
+```
+
+### MO
+
+*Load hMO readouts with their display names and category map.*
+
+```{r data-MO}
+theme_mo <- function(base_size = 11) {
+  theme_bw(base_size = base_size) %+replace%
+    theme(
+      panel.grid.minor  = element_blank(),
+      panel.grid.major  = element_line(color = "grey92", linewidth = 0.3),
+      panel.border      = element_rect(color = "grey30", fill = NA, linewidth = 0.6),
+      axis.ticks        = element_line(color = "grey30", linewidth = 0.4),
+      axis.text         = element_text(color = "grey10", size = base_size - 1),
+      axis.title        = element_text(color = "grey10", size = base_size),
+      plot.title        = element_text(size  = base_size + 1, face = "bold",
+                                       hjust = 0.5, margin = margin(b = 6)),
+      legend.key.size   = unit(0.45, "cm"),
+      legend.text       = element_text(size = base_size - 2),
+      legend.title      = element_text(size = base_size - 1, face = "bold"),
+      strip.background  = element_rect(fill = "grey96", color = "grey50"),
+      strip.text        = element_text(size = base_size - 1, face = "bold"),
+      plot.margin       = margin(8, 8, 8, 8)
+    )
+}
+
+theme_set(theme_mo())
+
+cond_colors <- c(
+  "HT YOUNG" = "#b9d987",
+  "HT AGED"  = "#1B7837",
+  "GC YOUNG" = "#f4a9c4",
+  "GC AGED"  = "#8b1c62",
+  "PD YOUNG" = "#74acd0",
+  "PD AGED"  = "#2166AC"
+)
+
+effect_colors <- c(
+  "HT_age_contrast" = "#1b9e77",
+  "PD_baseline"     = "#d95f02",
+  "interaction"     = "#7570b3"
+)
+
+cond_levels <- c("HT YOUNG", "HT AGED", "GC YOUNG", "GC AGED", "PD YOUNG", "PD AGED")
+
+icc_rename <- c(
+  "H2AX_Mask_in_GFAPNuc_by_GFAPMask_mean"    = "\u03b3H2AX in GFAP+ nuclei",
+  "H2AX_Mask_in_THNuc_by_THMask_mean"        = "\u03b3H2AX in TH+ nuclei",
+  "v53BP1_Mask_in_GFAPNuc_by_GFAPMask_mean"  = "53BP1 in GFAP+ nuclei",
+  "v53BP1_Mask_in_THNuc_by_THMask_mean"       = "53BP1 in TH+ nuclei",
+  "GFAPMaskByNuc_mean"                        = "GFAP area",
+  "LinksNormGFAP_mean"                        = "GFAP branching",
+  "THMaskByNuc_mean"                          = "TH area",
+  "LinksNormTH_mean"                          = "TH branching",
+  "THFragmentation_mean"                      = "TH fragmentation",
+  "NucMask_mean"                              = "Nuclear area",
+  "NucPicnotic_over_NucArea_mean"             = "Pyknotic nuclear area"
+)
+
+qpcr_rename <- c(
+  "CDNK2A"   = "p16/CDKN2A",
+  "HMGB1"    = "HMGB1",
+  "LAMB1"    = "LMNB1",
+  "TP53BP1"  = "TP53BP1",
+  "TH"       = "TH"
+)
+
+
+
+group_colors <- c(
+  "Senescence Hallmarks"     = "#4c78a8",
+  "Genome Stability"         = "#8da0cb",
+  "Cell Death"               = "#d1495b",
+  "Mitochondria & Autophagy" = "#f3722c",
+  "NESC Features"            = "#95caa6",
+  "Astrocyte Features"       = "#00798c",
+  "Dopaminergic Features"    = "#6a4c93",
+  "Lipid Metabolism"         = "#edae49"
+)
+
+
+make_group_strip <- function(colors, direction = "y") {
+  bg_list <- lapply(names(colors), function(nm) {
+    element_rect(fill = colors[nm], color = NA)
+  })
+  txt_list <- lapply(names(colors), function(nm) {
+    rgb_vals <- col2rgb(colors[nm])
+    lum <- (0.299 * rgb_vals[1] + 0.587 * rgb_vals[2] + 0.114 * rgb_vals[3]) / 255
+    txt_col <- ifelse(lum < 0.5, "white", "black")
+    element_text(color = txt_col, face = "bold", size = 8)
+  })
+  if (direction == "y") {
+    strip_themed(background_y = bg_list, text_y = txt_list)
+  } else {
+    strip_themed(background_x = bg_list, text_x = txt_list)
+  }
+}
+
+group_strip_y <- make_group_strip(group_colors, "y")
+
+all_categories <- c("Senescence", "SASP", "Cell Cycle", "Nuclear Lamina", "Nuclear Area", "DDR", "DDR GFAP+ Nuclei", "DDR TH+ Nuclei", "Chromatin State", "Telomeres", "Cell Death", "Mitochondria Content", "Mitochondria Network", "Mitochondria Morphology", "Mitochondrial Function", "Mitophagy", "Autophagy", "Stem Identity", "Ventral Midbrain Identity", "Astrocyte Content", "Astrocyte Branching", "DaN Content", "DaN Branching", "DaN Fragmentation", "Lipid Metabolism", "Sphingolipids", "Glycerophospholipids", "Glycerolipids", "Sterol lipids", "Prenol lipids", "Fatty acyls", "Other")
+
+category_groups <- tibble::tribble(
+  ~category, ~group,
+  "Senescence", "Senescence Hallmarks",
+  "SASP", "Senescence Hallmarks",
+  "Cell Cycle", "Senescence Hallmarks",
+  "Nuclear Lamina", "Senescence Hallmarks",
+  "Nuclear Area", "Senescence Hallmarks",
+  "DDR", "Genome Stability",
+  "DDR GFAP+ Nuclei", "Genome Stability",
+  "DDR TH+ Nuclei", "Genome Stability",
+  "Chromatin State", "Genome Stability",
+  "Telomeres", "Genome Stability",
+  "Cell Death", "Cell Death",
+  "Mitochondria Content", "Mitochondria & Autophagy",
+  "Mitochondria Network", "Mitochondria & Autophagy",
+  "Mitochondria Morphology", "Mitochondria & Autophagy",
+  "Mitochondrial Function", "Mitochondria & Autophagy",
+  "Mitophagy", "Mitochondria & Autophagy",
+  "Autophagy", "Mitochondria & Autophagy",
+  "Stem Identity", "NESC Features",
+  "Ventral Midbrain Identity", "NESC Features",
+  "Astrocyte Content", "Astrocyte Features",
+  "Astrocyte Branching", "Astrocyte Features",
+  "DaN Content", "Dopaminergic Features",
+  "DaN Branching", "Dopaminergic Features",
+  "DaN Fragmentation", "Dopaminergic Features",
+  "Lipid Metabolism", "Lipid Metabolism",
+  "Sphingolipids", "Lipid Metabolism",
+  "Glycerophospholipids", "Lipid Metabolism",
+  "Glycerolipids", "Lipid Metabolism",
+  "Sterol lipids", "Lipid Metabolism",
+  "Prenol lipids", "Lipid Metabolism",
+  "Fatty acyls", "Lipid Metabolism"
+)
+
+mo_df <- read.csv(fig5_in("MO"))
+
+mo_df <- mo_df %>%
+  mutate(
+    Genotype = factor(
+      case_when(
+        Line == "A13"  ~ "HT",
+        Line == "T4GC" ~ "GC",
+        Line %in% c("T4M", "338") ~ "PD",
+        TRUE ~ as.character(Genotype)
+      ),
+      levels = c("HT", "GC", "PD")
+    ),
+    Age = factor(
+      ifelse(grepl("YOUNG", Condition_split_new), "YOUNG", "AGED"),
+      levels = c("YOUNG", "AGED")
+    ),
+    Condition_split_new = factor(
+      paste(Genotype, Age),
+      levels = cond_levels
+    ),
+    Modality = case_when(
+      tolower(Modality) == "icc"   ~ "ICC",
+      tolower(Modality) == "qpcr"  ~ "qPCR",
+      tolower(Modality) == "lipids" ~ "Lipids",
+      TRUE                         ~ Modality
+    ) %>% factor(levels = c("ICC", "qPCR", "Lipids"))
+  )
+
+icc_features_keep <- names(icc_rename)
+mo_df <- mo_df %>%
+  filter(
+    !(Modality == "ICC" & !feature %in% icc_features_keep)
+  )
+
+all_rename <- c(icc_rename, qpcr_rename)
+mo_df <- mo_df %>%
+  mutate(feature = ifelse(feature %in% names(all_rename),
+                          all_rename[feature], feature))
+
+
+feature_category_icc <- tibble(
+  feature = unique(mo_df$feature[mo_df$Modality == "ICC"]),
+  category = case_when(
+    feature %in% c("gH2AX/Nucleus", "53BP1/Nucleus")               ~ "DDR",
+    feature %in% c("\u03b3H2AX in GFAP+ nuclei",
+                   "53BP1 in GFAP+ nuclei")                  ~ "DDR GFAP+ Nuclei",
+    feature %in% c("\u03b3H2AX in TH+ nuclei",
+                   "53BP1 in TH+ nuclei")                      ~ "DDR TH+ Nuclei",
+    feature %in% c("GFAP area")                         ~ "Astrocyte Content",
+    feature %in% c("GFAP branching")                         ~ "Astrocyte Branching",
+    feature %in% c("TH area")                            ~ "DaN Content",
+    feature %in% c("TH branching")                            ~ "DaN Branching",
+    feature %in% c("TH fragmentation")                            ~ "DaN Fragmentation",
+    feature == "Nuclear area"                                     ~ "Nuclear Area",
+    feature == "Pyknotic nuclear area"                                  ~ "Cell Death",
+    TRUE                                                          ~ "Other"
+  )
+)
+
+feature_category_qpcr <- tibble(
+  feature = unique(mo_df$feature[mo_df$Modality == "qPCR"]),
+  category = case_when(
+    feature %in% c("p16/CDKN2A", "HMGB1")  ~ "Senescence",
+    feature == "LMNB1"                   ~ "Nuclear Lamina",
+    feature == "TP53BP1"                    ~ "DDR",
+    feature == "TH"                         ~ "DaN Content",
+    TRUE                                    ~ "Other"
+  )
+)
+
+feature_category_lipids <- tibble(
+  feature = unique(mo_df$feature[mo_df$Modality == "Lipids"]),
+  category = case_when(
+
+      feature %in% c(
+        "Ceramides",
+        "Acidic glycosphingolipids",
+        "Neutral glycosphingolipids",
+        "Phosphosphingolipids",
+        "Sphingoid bases"
+      ) ~ "Sphingolipids",
+
+      feature %in% c(
+        "Glycerophosphocholines",
+        "Glycerophosphoethanolamines",
+        "Glycerophosphoglycerols",
+        "Glycerophosphoinositols",
+        "Glycerophosphoserines"
+      ) ~ "Glycerophospholipids",
+
+      feature %in% c(
+        "Monoradylglycerols",
+        "Diradylglycerols",
+        "Triradylglycerols"
+      ) ~ "Glycerolipids",
+
+      feature == "Sterols" ~ "Sterol lipids",
+
+      feature == "Quinones and hydroquinones" ~ "Prenol lipids",
+
+      feature == "Fatty esters" ~ "Fatty acyls",
+
+      TRUE ~ "Other"
+    )
+  ) %>%
+  select(feature, category)
+
+feature_category <- bind_rows(
+  mutate(feature_category_icc,    Modality = "ICC"),
+  mutate(feature_category_qpcr,   Modality = "qPCR"),
+  mutate(feature_category_lipids, Modality = "Lipids")
+) %>%
+  left_join(category_groups, by = "category") %>%
+  mutate(group = ifelse(is.na(group), "Other", group))
+
+CELLDATA[["MO"]] <- list(
+  data         = prepare(mo_df, feature_category, c("A13", "T4GC", "T4M", "338")),
+  group_colors = group_colors,
+  lines        = c("A13", "T4GC", "T4M", "338"))
+cat("MO:", n_distinct(CELLDATA[["MO"]]$data$Sample), "samples,",
+    n_distinct(CELLDATA[["MO"]]$data$feature), "readouts\n")
+```
+
+*Fix a single ggplot theme for all subsequent figures.*
+
+```{r theme-final}
+theme_set(theme_asc())
+```
+
+# Analysis functions
+
+Defined once and applied to every cell type, so the three are treated identically.
+
+## Correlation of each readout with replicative age
+
+*Define the within-line correlation of each readout with replicative age.*
+
+```{r fn-correlation}
+correlate_readouts <- function(d) {
+  Z <- d %>%
+    group_by(feature, Modality) %>%
+    mutate(z = as.numeric(scale(Score))) %>%
+    ungroup() %>%
+    mutate(age_num = as.numeric(Age == "AGED"))
+
+  tbl <- Z %>%
+    group_by(Modality, category, group, feature) %>%
+    group_modify(~ {
+      x <- .x %>% filter(!is.na(z))
+      out <- tibble(n = nrow(x), r_pooled = NA_real_, r = NA_real_)
+      if (nrow(x) < 4 || n_distinct(x$Age) < 2) return(out)
+      if (sd(x$z) > 0) out$r_pooled <- cor(x$z, x$age_num)
+      w <- x %>% group_by(Line) %>%
+        mutate(zc = z - mean(z), ac = age_num - mean(age_num)) %>% ungroup()
+      dfw <- nrow(w) - n_distinct(x$Line) - 1
+      if (dfw > 0 && sd(w$zc) > 0 && sd(w$ac) > 0) {
+        out$r <- cor(w$zc, w$ac)
+      }
+      out
+    }) %>% ungroup() %>%
+    mutate(label = paste0(feature, "  (", Modality, ")")) %>%
+    filter(!is.na(r)) %>% arrange(desc(r)) %>% mutate(rank = row_number())
+
+  list(Z = Z, tbl = tbl)
+}
+```
+
+## Cross-line consistency
+
+*Define per-line aging effects and cross-line direction agreement.*
+
+```{r fn-robustness}
+line_robustness <- function(Z) {
+  eff <- Z %>%
+    group_by(Modality, category, group, feature, Line, Age) %>%
+    summarise(m = mean(z, na.rm = TRUE), .groups = "drop") %>%
+    pivot_wider(names_from = Age, values_from = m) %>%
+    filter(!is.na(YOUNG), !is.na(AGED)) %>%
+    mutate(effect = AGED - YOUNG)
+
+  summ <- eff %>%
+    group_by(Modality, category, group, feature) %>%
+    summarise(mean_effect = mean(effect), n_lines = n(),
+              n_agree = max(sum(effect > 0), sum(effect < 0)),
+              sd_lines = sd(effect), .groups = "drop") %>%
+    mutate(agreement  = n_agree / n_lines,
+           consistent = n_agree == n_lines,
+           stability  = ifelse(sd_lines > 0, abs(mean_effect) / sd_lines, NA_real_),
+           agree_lab  = paste0(n_agree, "/", n_lines),
+           label      = paste0(feature, "  (", Modality, ")"))
+  list(effects = eff, summary = summ)
+}
+```
+
+## The score, and its validation
+
+*Define PES weights as age correlation times cross-line consistency.*
+
+```{r fn-pes}
+pes_fit <- function(train) {
+  cen <- train %>% group_by(feature, Modality) %>%
+    summarise(mu = mean(Score, na.rm = TRUE), sigma = sd(Score, na.rm = TRUE),
+              .groups = "drop")
+  tz <- train %>% left_join(cen, by = c("feature", "Modality")) %>%
+    filter(!is.na(sigma), sigma > 0, !is.na(Score)) %>%
+    mutate(z = (Score - mu) / sigma)
+
+  rr <- tz %>% mutate(a = as.numeric(Age == "AGED")) %>%
+    group_by(feature, Modality) %>%
+    group_modify(~ {
+      w <- .x %>% group_by(Line) %>%
+        mutate(zc = z - mean(z), ac = a - mean(a)) %>% ungroup()
+      tibble(r = if (nrow(w) >= 4 && sd(w$zc) > 0 && sd(w$ac) > 0)
+                   cor(w$zc, w$ac) else NA_real_)
+    }) %>% ungroup()
+
+  cc <- tz %>% group_by(feature, Modality, Line, Age) %>%
+    summarise(m = mean(z), .groups = "drop") %>%
+    pivot_wider(names_from = Age, values_from = m) %>%
+    filter(!is.na(YOUNG), !is.na(AGED)) %>% mutate(e = AGED - YOUNG) %>%
+    group_by(feature, Modality) %>%
+    summarise(n_lines = n(),
+              agreement = max(sum(e > 0), sum(e < 0)) / n(), .groups = "drop")
+
+  cen %>% left_join(rr, by = c("feature", "Modality")) %>%
+    left_join(cc, by = c("feature", "Modality")) %>%
+    mutate(kappa = ifelse(is.na(agreement) | n_lines < 2, 1,
+                          pmax(0, 2 * agreement - 1)),
+           w = ifelse(is.na(r), 0, r) * kappa)
+}
+
+```
+
+# Results
+
+## Run the workflow on all three cell types
+
+*Run correlation, consistency and PES fitting for every cell type.*
+
+```{r run-all}
+RES <- lapply(CELLS, function(CELL) {
+  d   <- CELLDATA[[CELL]]$data
+  cr  <- correlate_readouts(d)
+  rb  <- line_robustness(cr$Z)
+  mod <- pes_fit(d)
+
+  list(CellType = CELL, data = d,
+       cor = cr$tbl, eff = rb$effects, rob = rb$summary,
+       weights = mod %>% left_join(d %>% distinct(feature, Modality, category, group),
+                                   by = c("feature", "Modality")),
+       group_colors = CELLDATA[[CELL]]$group_colors)
+})
+names(RES) <- CELLS
+
+overview <- purrr::map_dfr(RES, function(x) tibble(
+  CellType = x$CellType,
+  readouts = nrow(x$cor),
+  weighted = sum(x$weights$w != 0, na.rm = TRUE),
+  consistent = sum(x$rob$consistent),
+  cell_lines = n_distinct(droplevels(x$data$Line)),
+  samples = n_distinct(x$data$Sample)))
+
+knitr::kable(overview, digits = 3, caption = "PES overview across cell types")
+```
+
+# Figures
+
+Numbering matches the manuscript and the legends in the accompanying .docx.
+
+## Extended Figure 5.2 - everything in one panel figure
+
+All three cell types plus the score in a single 24.1 x 16 cm figure. To fit 72
+labelled readouts, the correlation and the cross-line consistency are merged into
+one panel per cell type: position gives the correlation, the value at the right
+gives how many cell lines agree on the direction. Modality is read from the
+readout label rather than from a point shape, which frees a legend and keeps the
+labels at a legible size. The per-cell-type figures (Figs 2-4) keep the full
+per-line detail.
+
+*Assemble Extended Figure 5.2: readout correlations, per-line effects and PES by line.*
+
+```{r ext-fig-5-2, fig.width=16.0/2.54, fig.height=23.8/2.54}
+GROUP_PAL <- c(
+  "Senescence Hallmarks"     = "#4c78a8",
+  "Genome Stability"         = "#8da0cb",
+  "Cell Death"               = "#d1495b",
+  "Mitochondria & Autophagy" = "#f3722c",
+  "Astrocyte Features"       = "#00798c",
+  "Dopaminergic Features"    = "#6a4c93",
+  "Neuronal Identity"        = "#b07bac",
+  "Lipid Metabolism"         = "#edae49",
+  "NESC Features"            = "#95caa6",
+  "Other"                    = "grey70"
+)
+
+GROUP_USED <- sort(unique(unlist(lapply(RES, function(x)
+  ifelse(x$cor$group == "NESC Identity", "NESC Features", x$cor$group)))))
+GROUP_PAL_USED <- GROUP_PAL[intersect(names(GROUP_PAL), GROUP_USED)]
+
+ext_corr <- function(x) {
+  lev <- rev(x$cor$label)
+  cdf <- x$cor %>%
+    left_join(x$rob %>% select(label, agree_lab, consistent), by = "label") %>%
+    mutate(label = factor(label, levels = lev),
+           group = ifelse(group == "NESC Identity", "NESC Features", group),
+           group = factor(group, levels = names(GROUP_PAL)))
+  rmax <- max(abs(cdf$r), na.rm = TRUE)
+  ggplot(cdf, aes(x = r, y = label)) +
+    geom_vline(xintercept = 0, colour = "grey30", linewidth = 0.3) +
+    geom_segment(aes(x = 0, xend = r, yend = label), colour = "grey72",
+                 linewidth = 0.4) +
+    geom_point(aes(fill = group), shape = 21, size = 1.5, stroke = 0.25,
+               colour = "black") +
+    scale_fill_manual(values = GROUP_PAL_USED, limits = names(GROUP_PAL_USED),
+                      drop = FALSE, name = "Biological group") +
+    scale_x_continuous(limits = c(-rmax * 1.22, rmax * 1.22),
+                       breaks = scales::breaks_width(0.5)) +
+    labs(title = x$CellType, x = "Pearson r (replicative age)", y = NULL) +
+    theme(legend.position = "none",
+          plot.title   = element_text(face = "bold", size = 8.5, hjust = 0.5),
+          axis.text.y  = element_text(size = 5.4, colour = "grey10"),
+          axis.text.x  = element_text(size = 6.5),
+          axis.title.x = element_text(size = 6.8),
+          panel.grid.major.y = element_blank(),
+          plot.margin  = margin(1, 7, 1, 1))
+}
+
+ext_eff <- function(x) {
+  lev <- rev(x$cor$label)
+  le <- x$eff %>%
+    mutate(label = paste0(feature, "  (", Modality, ")")) %>%
+    filter(label %in% lev) %>%
+    mutate(label = factor(label, levels = lev))
+  rb <- x$rob %>%
+    filter(label %in% lev) %>%
+    mutate(label = factor(label, levels = lev)) %>%
+    left_join(le %>% group_by(label) %>%
+                summarise(lo = min(effect), hi = max(effect), .groups = "drop"),
+              by = "label")
+  xr <- max(abs(le$effect), na.rm = TRUE) * 1.30
+  ggplot(rb, aes(y = label)) +
+    geom_vline(xintercept = 0, colour = "grey30", linewidth = 0.3) +
+    geom_segment(aes(x = lo, xend = hi, yend = label), colour = "grey80",
+                 linewidth = 0.7) +
+    geom_point(data = le, aes(x = effect, y = label, fill = Line),
+               shape = 21, size = 1.4, stroke = 0.22, colour = "grey20") +
+    geom_point(aes(x = mean_effect), shape = 124, size = 1.9, colour = "grey10") +
+    geom_text(aes(x = xr * 0.99, label = agree_lab, colour = consistent),
+              size = 1.9, hjust = 1) +
+    scale_fill_manual(values = LINE_COLS, name = "Cell line", drop = TRUE) +
+    scale_colour_manual(values = c(`TRUE` = "grey45", `FALSE` = "#B2182B"),
+                        guide = "none") +
+    scale_x_continuous(limits = c(-xr, xr), breaks = scales::breaks_width(2)) +
+    labs(x = "Effect per cell line (z)", y = NULL) +
+    theme(legend.position = "none",
+          axis.text.y  = element_blank(), axis.ticks.y = element_blank(),
+          axis.text.x  = element_text(size = 6.5),
+          axis.title.x = element_text(size = 6.8),
+          panel.grid.major.y = element_blank(),
+          plot.margin  = margin(1, 7, 1, 1))
+}
+
+pull_legend <- function(p) {
+  g <- cowplot::get_plot_component(
+    p + theme(legend.position  = "bottom",
+              legend.direction = "horizontal",
+              legend.title     = element_text(size = 7, face = "bold"),
+              legend.text      = element_text(size = 6.5),
+              legend.key.size  = unit(0.28, "cm")),
+    "guide-box-bottom", return_all = TRUE)
+  while (is.list(g) && !inherits(g, c("gtable", "grob"))) g <- g[[1]]
+  g
+}
+
+leg_group <- pull_legend(
+  ggplot(tibble(g = factor(names(GROUP_PAL_USED), levels = names(GROUP_PAL_USED)),
+                x = 1, y = 1),
+         aes(x, y, fill = g)) +
+    geom_point(shape = 21, size = 1.5, stroke = 0.25, colour = "black") +
+    scale_fill_manual(values = GROUP_PAL_USED, name = "Biological group") +
+    theme_void() +
+    guides(fill = guide_legend(nrow = 3, override.aes = list(size = 2.2))))
+leg_line <- pull_legend(
+  ext_eff(RES$MO) +
+    guides(fill = guide_legend(nrow = 2, override.aes = list(size = 2.2))))
+
+group_score <- function(x) {
+  x$data %>%
+    left_join(x$weights %>% select(feature, Modality, mu, sigma, w),
+              by = c("feature", "Modality")) %>%
+    filter(!is.na(w), w != 0, !is.na(sigma), sigma > 0, !is.na(Score)) %>%
+    mutate(z = (Score - mu) / sigma) %>%
+    group_by(Line, Age, feature, Modality, w) %>%
+    summarise(z = mean(z), .groups = "drop") %>%
+    group_by(Line, Age) %>%
+    summarise(PES = sum(w * z) / sum(abs(w)), readouts = n(), .groups = "drop") %>%
+    mutate(CellType = x$CellType)
+}
+
+grp <- bind_rows(lapply(RES, group_score)) %>%
+  mutate(CellType = factor(CellType, levels = CELLS))
+
+pd <- ggplot(grp, aes(x = PES, y = Line)) +
+  geom_vline(xintercept = 0, colour = "grey75", linewidth = 0.3) +
+  geom_line(aes(group = Line), colour = "grey55", linewidth = 0.55,
+            arrow = arrow(length = unit(0.1, "cm"), type = "closed")) +
+  geom_point(aes(fill = Age), shape = 21, size = 1.9, stroke = 0.3,
+             colour = "grey15") +
+  facet_wrap(~ CellType, nrow = 1, scales = "free_y") +
+  scale_fill_manual(values = AGE_COLS, name = NULL) +
+  labs(x = "Proliferative Exhaustion Score", y = NULL) +
+  theme(legend.position = "bottom", legend.margin = margin(0, 0, 0, 0),
+        axis.text.x  = element_text(size = 5.8),
+        axis.text.y  = element_text(size = 5.8),
+        axis.title.x = element_text(size = 6.4),
+        panel.grid.major.y = element_blank(),
+        panel.spacing = unit(0.25, "cm"),
+        strip.text   = element_text(face = "bold", size = 6.5),
+        legend.text  = element_text(size = 5.8),
+        legend.key.size = unit(0.24, "cm"))
+
+cell_row <- function(CELL) {
+  (ext_corr(RES[[CELL]]) | ext_eff(RES[[CELL]])) +
+    plot_layout(widths = c(1.6, 1))
+}
+
+legend_row <- plot_spacer() + wrap_elements(full = leg_group) +
+  wrap_elements(full = leg_line) +
+  plot_layout(widths = c(0.10, 1, 1))
+
+n_read <- vapply(RES[CELLS], function(x) nrow(x$cor), integer(1))
+
+main <- cell_row("NESC") / cell_row("ASC") / cell_row("MO") / legend_row +
+  plot_layout(heights = c(n_read[["NESC"]], n_read[["ASC"]], n_read[["MO"]], 7)) +
+  plot_annotation(tag_levels = list(c("a", "b", "c", "d", "e", "f", "", "", "")),
+                  theme = theme(plot.margin = margin(2, 2, 2, 2)))
+
+ext52 <- cowplot::plot_grid(
+  main, pd, ncol = 1,
+  rel_heights = c(sum(n_read) + 7, 15),
+  labels = c("", "g"), label_fontface = "plain", label_size = 11,
+  hjust = 0, vjust = 1)
+ext52
+
+FIG_W <- 16.0 / 2.54
+FIG_H <- 23.8 / 2.54
+save_plot(ext52, "ExtFig5-2_auto", FIG_W, FIG_H)
+```
+
+# Leave-one-line-out validation of the signature
+
+*The weights are learned from these data, so the young-aged separation of the scores above is partly built in and is shown as a description only. Whether the learned signature carries over to data it was not learned from is tested by leaving each cell line out in turn: the weights (and the readout means and SDs) are fitted on the other lines and applied to the left-out line, whose own samples never enter the fit. The null distribution repeats the whole procedure after shuffling the young/aged labels within each line (`N_PERM` times). Astrocytes have two lines, so each line is scored with weights learned on the other line alone, without the cross-line agreement term.*
+
+```{r leave-one-line-out, fig.width = 16/2.54, fig.height = 7/2.54}
+N_PERM <- 200
+
+score_with <- function(train, test) {
+  wt <- pes_fit(train)
+  test %>%
+    left_join(wt %>% select(feature, Modality, mu, sigma, w), by = c("feature", "Modality")) %>%
+    filter(!is.na(w), w != 0, !is.na(sigma), sigma > 0, !is.na(Score)) %>%
+    mutate(z = (Score - mu) / sigma) %>%
+    group_by(Line, Age, feature, Modality, w) %>%
+    summarise(z = mean(z), .groups = "drop") %>%
+    group_by(Line, Age) %>%
+    summarise(PES = sum(w * z) / sum(abs(w)), .groups = "drop")
+}
+
+lolo_gaps <- function(d) {
+  lines <- levels(droplevels(d$Line))
+  purrr::map_dfr(lines, function(L) score_with(d[d$Line != L, ], d[d$Line == L, ])) %>%
+    group_by(Line) %>%
+    summarise(gap = PES[Age == "AGED"] - PES[Age == "YOUNG"], .groups = "drop")
+}
+
+shuffle_age <- function(d) {
+  d %>% group_by(Line) %>%
+    group_modify(function(x, k) {
+      s <- distinct(x, Sample, Age)
+      s$Age <- sample(s$Age)
+      x$Age <- factor(setNames(as.character(s$Age), s$Sample)[as.character(x$Sample)],
+                      levels = c("YOUNG", "AGED"))
+      x
+    }) %>% ungroup()
+}
+
+set.seed(2026)
+LOLO <- lapply(CELLS, function(CELL) {
+  d <- RES[[CELL]]$data
+  obs  <- lolo_gaps(d)
+  null <- purrr::map_dfr(seq_len(N_PERM), function(i)
+    suppressWarnings(lolo_gaps(shuffle_age(d))) %>% mutate(perm = i))
+  fitted <- group_score(RES[[CELL]]) %>%
+    group_by(Line) %>%
+    summarise(gap_all = PES[Age == "AGED"] - PES[Age == "YOUNG"], .groups = "drop")
+  per_line <- obs %>%
+    left_join(fitted, by = "Line") %>%
+    left_join(null %>% group_by(Line) %>%
+                summarise(null_lo = quantile(gap, 0.025), null_hi = quantile(gap, 0.975),
+                          .groups = "drop"), by = "Line") %>%
+    mutate(p = vapply(as.character(Line), function(L)
+      (1 + sum(null$gap[null$Line == L] >= obs$gap[obs$Line == L])) / (1 + N_PERM), numeric(1)))
+  null_mean <- null %>% group_by(perm) %>% summarise(m = mean(gap), .groups = "drop")
+  overall <- tibble(CellType = CELL, mean_gap = mean(obs$gap),
+                    null_lo = quantile(null_mean$m, 0.025), null_hi = quantile(null_mean$m, 0.975),
+                    p = (1 + sum(null_mean$m >= mean(obs$gap))) / (1 + N_PERM))
+  list(per_line = per_line %>% mutate(CellType = CELL), overall = overall)
+})
+lolo_lines   <- bind_rows(lapply(LOLO, function(x) x$per_line %>% mutate(Line = as.character(Line)))) %>%
+  mutate(CellType = factor(CellType, levels = CELLS),
+         Line     = factor(Line, levels = rev(unname(LINE_LABELS))))
+lolo_overall <- bind_rows(lapply(LOLO, `[[`, "overall")) %>%
+  mutate(CellType = factor(CellType, levels = CELLS),
+         label = sprintf("%s\nleft out: mean gap %.2f, P = %s", CellType, mean_gap,
+                         ifelse(p < 0.001, "<0.001", sprintf("%.3f", p))))
+strip_lab <- setNames(lolo_overall$label, as.character(lolo_overall$CellType))
+
+knitr::kable(lolo_lines %>% select(CellType, Line, gap_all, gap, null_lo, null_hi, p),
+             digits = 3, caption = "Aged - young PES gap per line: learned on all lines vs line left out")
+knitr::kable(lolo_overall %>% select(CellType, mean_gap, null_lo, null_hi, p), digits = 3,
+             caption = "Mean left-out-line gap vs shuffled-label null")
+
+lolo_long <- lolo_lines %>%
+  select(CellType, Line, `Learned on all lines` = gap_all, `Line left out` = gap) %>%
+  pivot_longer(-c(CellType, Line), names_to = "Fit", values_to = "gap") %>%
+  mutate(Fit = factor(Fit, levels = c("Learned on all lines", "Line left out")))
+
+p_lolo <- ggplot(lolo_lines, aes(y = Line)) +
+  geom_linerange(aes(xmin = null_lo, xmax = null_hi), colour = "grey88", linewidth = 4) +
+  geom_vline(xintercept = 0, colour = "grey55", linewidth = 0.3) +
+  geom_segment(aes(x = gap_all, xend = gap, yend = Line), colour = "grey55", linewidth = 0.35) +
+  geom_point(data = lolo_long, aes(x = gap, shape = Fit), size = 1.6, stroke = 0.4,
+             fill = "#d1495b", colour = "grey15") +
+  facet_wrap(~ CellType, nrow = 1, scales = "free_y", labeller = labeller(CellType = strip_lab)) +
+  scale_shape_manual(values = c("Learned on all lines" = 1, "Line left out" = 21), name = NULL) +
+  labs(x = "PES gap, aged - young", y = NULL,
+       caption = "Grey band: 95% range with young/aged labels shuffled (left-out-line procedure repeated).") +
+  theme(legend.position = "bottom", legend.margin = margin(0, 0, 0, 0),
+        axis.text  = element_text(size = 5.8), axis.title.x = element_text(size = 6.4),
+        strip.text = element_text(face = "bold", size = 6.5),
+        strip.text.x = element_text(face = "bold", size = 6, lineheight = 0.9, margin = margin(2, 0, 2, 0)),
+        plot.caption = element_text(size = 5.2, hjust = 0),
+        panel.grid.major.y = element_blank(), panel.spacing = unit(0.35, "cm"),
+        legend.text = element_text(size = 5.8), legend.key.size = unit(0.24, "cm"))
+p_lolo
+save_plot(p_lolo, "ExtFig5_PES_leave_one_line_out", 16 / 2.54, 7 / 2.54)
+
+write.csv(lolo_lines,   file.path(RES_DIR, "PES_leave_one_line_out_by_line.csv"), row.names = FALSE)
+write.csv(lolo_overall %>% select(-label), file.path(RES_DIR, "PES_leave_one_line_out_summary.csv"),
+          row.names = FALSE)
+```
+
+# Exported tables
+
+*Export PES readout weights and per-line scores as CSV tables.*
+
+```{r export-tables}
+weights_out <- purrr::map_dfr(RES, function(x)
+  x$weights %>%
+    transmute(CellType = x$CellType, feature, Modality, category, group,
+              mu, sigma, r, c = agreement, kappa, w,
+              used = w != 0) %>%
+    arrange(desc(abs(w))))
+
+scores_out <- grp %>% select(CellType, Line, Age, PES, readouts)
+
+write.csv(weights_out, file.path(RES_DIR, "PES_readout_weights.csv"), row.names = FALSE)
+write.csv(scores_out,  file.path(RES_DIR, "PES_scores_by_line_and_condition.csv"),
+          row.names = FALSE)
+
+knitr::kable(weights_out %>% filter(used) %>%
+               select(CellType, feature, Modality, mu, sigma, r, c, w),
+             digits = 3, caption = "Per-readout standardisation and weights")
+```
+
+# Session information
+
+*Print the R session information.*
+
+```{r session}
+sessionInfo()
+```
+

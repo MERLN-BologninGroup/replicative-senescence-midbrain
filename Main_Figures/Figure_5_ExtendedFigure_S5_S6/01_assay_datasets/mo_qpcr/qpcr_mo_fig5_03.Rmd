@@ -1,0 +1,355 @@
+---
+title: "Figure 5 / Extended Figures S5–S6, input dataset — Replicate and housekeeping QC with RT-qPCR ΔΔCt fold changes of senescence and SASP genes (plate 01006) in young vs aged midbrain organoids"
+author: "Cora, Virginia (MERLN)"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+
+*Set global chunk options for echo, messages and warnings.*
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+```
+
+
+*Load the required packages.*
+
+```{r load-packages}
+library(tidyverse)
+library(extrafont)
+library(readxl)
+```
+
+
+*Create the output folder for the processed dataset.*
+
+```{r create-folder}
+folders <- c("datasets")
+
+for (f in folders) {
+  dir.create("processed_data", showWarnings = FALSE)
+  dir.create(file.path("processed_data", f), showWarnings = FALSE)
+}
+```
+
+
+*Import Cq values from the three plates and their plate designs.*
+
+```{r import-data}
+data_1 <- read_csv("raw_data/20251103_qPCR_01006_1 -  Quantification Cq Results.csv") %>% dplyr::select(Well, Cq)
+data_2 <- read_csv2("raw_data/20251103_qPCR_01006_2 -  Quantification Cq Results.csv") %>% dplyr::select(Well, Cq)
+data_3 <- read.csv2("raw_data/20251103_qPCR_01006_3 -  Quantification Cq Results.csv") %>% dplyr::select(Well, Cq)
+
+metadata1 <- read_excel("raw_data/plate_design_01006.xlsx", sheet = 1) %>% column_to_rownames(var = names(.)[1])
+metadata2 <- read_excel("raw_data/plate_design_01006.xlsx", sheet = 2) %>% column_to_rownames(var = names(.)[1])
+metadata3 <- read_excel("raw_data/plate_design_01006.xlsx", sheet = 3) %>% column_to_rownames(var = names(.)[1])
+```
+
+
+*Map each well to its sample using the per-plate design.*
+
+```{r annotate-wells}
+annotate_wells <- function(raw_df, meta_df) {
+  meta_tidy <- meta_df %>%
+    mutate(Row = LETTERS[1:nrow(meta_df)]) %>%
+    pivot_longer(
+      cols      = -Row,
+      names_to  = "Col",
+      values_to = "Sample"
+    ) %>%
+    mutate(
+      Col  = sprintf("%02d", as.integer(Col)),
+      Well = paste0(Row, Col)
+    ) %>%
+    dplyr::select(Well, Sample)
+
+  raw_df %>%
+    left_join(meta_tidy, by = "Well")
+}
+
+data_1_ann <- annotate_wells(data_1, metadata1)
+data_2_ann <- annotate_wells(data_2, metadata2)
+data_3_ann <- annotate_wells(data_3, metadata3)
+```
+
+
+*Parse target, generation, batch, line and passage from sample names.*
+
+```{r clean-data}
+extract_metadata <- function(df) {
+  df %>%
+    separate(
+      col    = Sample,
+      into   = c("Target", "Generation", "Batch", "Line", "Treatment", "Replicate", "Keep_or_not"),
+      sep    = "_",
+      remove = FALSE
+    ) %>%
+    mutate(
+      Treatment = case_when(
+        str_detect(Treatment, "Y") ~ "YOUNG",
+        TRUE                       ~ "AGED"
+      ),
+      Sample_Type = case_when(
+        str_detect(Line, "338")    ~ "PD",
+        str_detect(Line, "A13")    ~ "HT",
+        str_detect(Line, "T4 MUT") ~ "PD",
+        TRUE                       ~ "HT"
+      ),
+      Sample_Type_split = case_when(
+        str_detect(Line, "A13") ~ "HT",
+        str_detect(Line, "338") ~ "PD",
+        str_detect(Line, "GC")  ~ "T4 GC",
+        str_detect(Line, "MUT") ~ "T4 MUT"
+      ),
+      Sample_short = gsub("^[^_]*_(.*)_[^_]*_[^_]*$", "\\1", Sample),
+      Dataset = case_when(
+        str_detect(Generation, "G1") ~ "01",
+        str_detect(Generation, "G2") ~ "02"
+      )
+    )
+}
+
+data_1_tidy <- extract_metadata(data_1_ann)
+data_2_tidy <- extract_metadata(data_2_ann)
+data_3_tidy <- extract_metadata(data_3_ann)
+
+data <- bind_rows(data_1_tidy, data_2_tidy, data_3_tidy)
+```
+
+
+*Drop empty wells and wells marked as not to keep.*
+
+```{r filtering-data}
+data <- data %>%
+  filter(!is.na(Sample)) %>%
+  filter(Keep_or_not == "K")
+```
+
+
+*Define a helper that prints flagged QC items.*
+
+```{r qc-helpers}
+
+report_qc <- function(flagged_df, label) {
+  if (nrow(flagged_df) == 0) {
+    message("✓ ", label, ": no items flagged.")
+  } else {
+    message(nrow(flagged_df), " ", label, " flagged and excluded:")
+    print(flagged_df)
+  }
+}
+
+```
+
+
+*Flag and remove technical replicates deviating more than 2 Cq from the median.*
+
+```{r flag-outliers}
+
+data_flagged <- data %>%
+  group_by(Sample_short, Target) %>%
+  mutate(
+    med               = median(Cq, na.rm = TRUE),
+    deviation         = abs(Cq - med),
+    flag_unstable_rep = !(deviation <= 2 | is.na(deviation)),
+    Dataset           = dplyr::first(Dataset),
+    Treatment         = dplyr::first(Treatment),
+    Batch             = dplyr::first(Batch),
+    Line              = dplyr::first(Line),
+    Sample_Type       = dplyr::first(Sample_Type),
+    Sample_Type_split = dplyr::first(Sample_Type_split),
+    Condition         = paste(Sample_Type, Treatment),
+    Condition_split   = paste(Sample_Type_split, Treatment),
+    Condition_split_new = case_when(
+      Condition_split == "T4 MUT YOUNG" ~ "PD YOUNG",
+      Condition_split == "T4 MUT AGED"   ~ "PD AGED",
+      TRUE                              ~ Condition_split
+    )
+  ) %>%
+  ungroup()
+
+
+excluded_reps <- data_flagged %>%
+  filter(flag_unstable_rep) %>%
+  dplyr::select(Sample_short, Target, Cq, med, deviation,
+         Condition_split_new, Dataset, Batch)
+
+report_qc(excluded_reps, "technical replicates (deviation > 1 Ct from median)")
+
+data_flagged <- data_flagged %>%
+  filter(!flag_unstable_rep, !is.na(Cq)) %>%
+  dplyr::select(-med, -deviation, -flag_unstable_rep)
+```
+
+
+*Report sample-gene combinations left with fewer than two replicates.*
+
+```{r check-low-replicates}
+
+rep_counts <- data_flagged %>%
+  group_by(Sample_short, Target) %>%
+  summarise(
+    n_kept          = n(),
+    Condition_split = dplyr::first(Condition_split_new),
+    Dataset         = dplyr::first(Dataset),
+    Batch           = dplyr::first(Batch),
+    .groups         = "drop"
+  ) %>%
+  mutate(flag_low_reps = n_kept < 2)
+
+
+low_reps <- rep_counts %>% filter(flag_low_reps)
+
+report_qc(
+  low_reps %>% dplyr::select(-flag_low_reps),
+  "Sample × Target combinations with < 2 replicates"
+)
+
+```
+
+
+*Report samples with RPL37A Cq beyond 2 SD of the global mean.*
+
+```{r check-housekeeping-stability}
+
+housekeeping_qc <- data_flagged %>%
+  filter(Target == "RPL37A", !is.na(Cq)) %>%
+  group_by(Sample_short) %>%
+  summarise(
+    n_reps          = n(),
+    mean_Cq         = mean(Cq, na.rm = TRUE),
+    sd_Cq           = sd(Cq,   na.rm = TRUE),
+    Condition_split = dplyr::first(Condition_split_new),
+    Dataset         = dplyr::first(Dataset),
+    Batch           = dplyr::first(Batch),
+    .groups         = "drop"
+  )
+
+global_mean <- mean(housekeeping_qc$mean_Cq, na.rm = TRUE)
+global_sd   <- sd(housekeeping_qc$mean_Cq,   na.rm = TRUE)
+
+message(sprintf(
+  "RPL37A global stats — Mean: %.3f | SD: %.3f | Cutoffs: [%.3f, %.3f]",
+  global_mean, global_sd,
+  global_mean - 2 * global_sd,
+  global_mean + 2 * global_sd
+))
+
+housekeeping_qc <- housekeeping_qc %>%
+  mutate(flag_hk_unstable = abs(mean_Cq - global_mean) > 2 * global_sd)
+
+
+message("Full RPL37A QC table:")
+print(housekeeping_qc)
+
+flagged_hk <- housekeeping_qc %>% filter(flag_hk_unstable)
+
+report_qc(flagged_hk, "samples with unstable RPL37A (> 2 SD from global mean)")
+
+```
+
+
+*Tabulate remaining samples per batch, condition and gene.*
+
+```{r sample-summary}
+
+message("──── Samples remaining per Batch × Condition_split × Gene ────")
+
+summary_batch_cond_gene <- data_flagged %>%
+  group_by(Batch, Condition_split, Target) %>%
+  summarise(
+    n_samples = n_distinct(Sample_short),
+    Datasets  = paste(sort(unique(Dataset)), collapse = ", "),
+    .groups   = "drop"
+  ) %>%
+  arrange(Batch, Condition_split, Target)
+
+print(summary_batch_cond_gene, n = Inf)
+
+
+message("──── Samples remaining per Condition_split × Gene ────")
+
+summary_cond_gene <- data_flagged %>%
+  group_by(Condition_split, Target) %>%
+  summarise(
+    n_samples = n_distinct(Sample_short),
+    Batches   = paste(sort(unique(Batch)),   collapse = ", "),
+    Datasets  = paste(sort(unique(Dataset)), collapse = ", "),
+    .groups   = "drop"
+  ) %>%
+  arrange(Condition_split, Target)
+
+print(summary_cond_gene, n = Inf)
+```
+
+
+*Average technical replicates and pivot to one column per gene.*
+
+```{r aggregate-data}
+data_summary <- data_flagged %>%
+  group_by(Target, Sample_short) %>%
+  summarise(
+    Cq_mean             = mean(Cq, na.rm = TRUE),
+    Dataset             = dplyr::first(Dataset),
+    Treatment           = dplyr::first(Treatment),
+    Batch               = dplyr::first(Batch),
+    Line                = dplyr::first(Line),
+    Sample_Type         = dplyr::first(Sample_Type),
+    Sample_Type_split   = dplyr::first(Sample_Type_split),
+    Condition           = paste(dplyr::first(Sample_Type),       dplyr::first(Treatment)),
+    Condition_split     = paste(dplyr::first(Sample_Type_split), dplyr::first(Treatment)),
+    Condition_split_new = dplyr::first(Condition_split_new),
+    .groups             = "drop"
+  )
+
+data_ct <- data_summary %>%
+  pivot_wider(names_from = Target, values_from = Cq_mean) %>%
+  column_to_rownames(var = "Sample_short")
+
+```
+
+
+*Normalise each gene to the RPL37A housekeeping gene (ΔCt).*
+
+```{r calculate-deltaCt}
+gene_cols       <- c("CDNK2A", "IL1B", "IL6", "NR2F1", "NR2F2", "TP53BP1")
+housekeeping    <- "RPL37A"
+all_target_cols <- c(gene_cols, housekeeping)
+
+data_ct <- data_ct %>%
+  mutate(across(all_of(all_target_cols), ~ . - RPL37A))
+
+data_ct$Sample <- rownames(data_ct)
+```
+
+
+*Compute ΔΔCt against HT young and save 2^-ΔΔCt fold changes.*
+
+```{r calculate-deltadeltaCt}
+data_ct_norm <- data_ct %>%
+  dplyr::group_by(Dataset) %>%
+  dplyr::mutate(across(all_of(all_target_cols),
+                       ~ .x - mean(.x[Condition_split == "HT YOUNG"], na.rm = TRUE))) %>%
+  dplyr::ungroup() %>%
+  dplyr::mutate(across(all_of(all_target_cols), ~ 2^(-.x))) %>%
+  as.data.frame()
+
+qc_targets <- gene_cols
+dct <- as.matrix(data_ct[qc_targets])
+qc_genes <- qc_targets[colMeans(!is.na(dct)) >= 0.75]
+dev <- sweep(dct[, qc_genes, drop = FALSE], 2, apply(dct[, qc_genes, drop = FALSE], 2, median, na.rm = TRUE))
+is_failed <- length(qc_genes) >= 2 & apply(abs(dev) > 5 | is.na(dev), 1, all)
+message("Failed samples excluded: ",
+        if (any(is_failed)) paste(data_ct$Sample[is_failed], collapse = ", ") else "none")
+data_ct_norm <- data_ct_norm[!is_failed, ]
+
+write.csv(data_ct_norm, "processed_data/datasets/01006_finalfig.csv", row.names = FALSE)
+```
+
+
+*Print the R session information for reproducibility.*
+
+```{r session-info}
+sessionInfo()
+```

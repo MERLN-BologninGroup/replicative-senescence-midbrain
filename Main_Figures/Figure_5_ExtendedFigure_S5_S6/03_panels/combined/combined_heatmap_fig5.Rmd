@@ -1,0 +1,1315 @@
+---
+title: "Figure 5 / Extended Figures S5–S6, panels — Category-level per-genotype aging heatmap, leave-one-modality-out sensitivity analysis and clustered feature heatmaps in NESCs, astrocytes and hMOs"
+author: "Cora, Virginia (MERLN)"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+*Set global knitr chunk options.*
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+```
+
+
+## Combined per-genotype aging heatmap at category level
+
+Layout: rows = biological group, columns = CellType × Modality Top strip = cell type (NESC / MO / ASC), inner strip = modality Y axis = category labels, X axis = Genotype (HT, GC, PD or HT, PD) Color = aging effect (AGED − YOUNG), shared global scale Significance: ● FDR<0.05, ○ FDR<0.1  (BH within cell type x contrast) Black outline = consistent across genotypes
+
+
+*Load the packages used for modelling and plotting.*
+
+```{r libraries}
+library(tidyverse)
+library(emmeans)
+library(grid)
+library(ggh4x)
+library(purrr)
+library(pheatmap)
+```
+
+
+*Define the shared plot theme and macro-group colour palette.*
+
+```{r theme-and-colors}
+theme_combined <- function(base_size = 11) {
+  theme_bw(base_size = base_size) %+replace%
+    theme(
+      panel.grid.minor  = element_blank(),
+      panel.grid.major  = element_line(color = "grey92", linewidth = 0.3),
+      panel.border      = element_rect(color = "grey30", fill = NA, linewidth = 0.6),
+      axis.ticks        = element_line(color = "grey30", linewidth = 0.4),
+      axis.text         = element_text(color = "grey10", size = base_size - 1),
+      axis.title        = element_text(color = "grey10", size = base_size),
+      plot.title        = element_text(size  = base_size + 1, face = "bold",
+                                       hjust = 0.5, margin = margin(b = 6)),
+      legend.key.size   = unit(0.45, "cm"),
+      strip.placement   = "outside"
+    )
+}
+theme_set(theme_combined())
+
+group_colors <- c(
+  "Senescence Hallmarks"     = "#4c78a8",
+  "Genome Stability"         = "#8da0cb",
+  "Cell Death"               = "#d1495b",
+  "Mitochondria & Autophagy" = "#f3722c",
+  "NESC Features"            = "#95caa6",
+  "Astrocyte Features"       = "#00798c",
+  "Dopaminergic Features"    = "#6a4c93",
+  "Lipid Metabolism"         = "#edae49"
+)
+
+```
+
+
+## SECTION 1 — Load & Prepare Each Cell Type
+
+*Read NESC features, rename them and compute per-sample category scores.*
+
+```{r load-nesc}
+nesc_df <- read.csv("../../02_integration/nesc/processed_data/datasets/nesc_z_finalfig_formatted.csv")
+
+cond_levels_nesc <- c("HT YOUNG", "HT AGED", "GC YOUNG", "GC AGED", "PD YOUNG", "PD AGED")
+
+icc_rename_nesc <- c(
+  "X53BP1_foci_per_nucleus"                 = "53BP1 foci per nucleus",
+  "H2AX_foci_per_nucleus"                   = "\u03b3H2AX foci per nucleus",
+  "KI67_n_positive_cells_per_nucleus"       = "Ki-67+ nuclei",
+  "CC3_n_positive_cells_per_nucleus"        = "CC3+ nuclei",
+  "LAMINB1_area_per_nuclear_area"           = "Lamin B1 area",
+  "DAPI_area_px_per_nucleus"                = "Nuclear area",
+  "TOM20_area_px_per_nucleus"               = "TOM20 area",
+  "Link_per_SkelPixel"                      = "Mitochondrial links per skeleton",
+  "SOX2_area_per_nuclear_area"              = "SOX2 area",
+  "FOXA2_area_per_nuclear_area"             = "FOXA2 area"
+)
+
+rna_rename_nesc <- c(
+  "Telomerase_activity"       = "Telomerase activity",
+  "LMNB1_expression"          = "LMNB1",
+  "Stem identity"             = "Stem Identity",
+  "Ventral midbrain identity" = "Ventral Midbrain Identity"
+)
+
+nesc_df <- nesc_df %>%
+  mutate(
+    Condition_split_new = factor(Condition_split_new, levels = cond_levels_nesc),
+    Genotype = factor(Genotype, levels = c("HT", "GC", "PD")),
+    Age      = factor(Treatment, levels = c("YOUNG", "AGED")),
+    Modality = case_when(
+      tolower(Modality) == "icc"    ~ "ICC",
+      tolower(Modality) == "rnaseq" ~ "RNA",
+      TRUE                          ~ Modality
+    ) %>% factor(levels = c("ICC", "RNA"))
+  )
+
+all_rename_nesc <- c(icc_rename_nesc, rna_rename_nesc)
+nesc_df <- nesc_df %>%
+  mutate(feature = ifelse(feature %in% names(all_rename_nesc),
+                          all_rename_nesc[feature], feature))
+
+nesc_cat_icc <- tibble(
+  feature = unique(nesc_df$feature[nesc_df$Modality == "ICC"]),
+  category = case_when(
+    feature %in% c("53BP1 foci per nucleus",
+                   "\u03b3H2AX foci per nucleus")       ~ "DDR",
+    feature == "Ki-67+ nuclei"                   ~ "Cell Cycle",
+    feature == "CC3+ nuclei"           ~ "Cell Death",
+    feature == "Lamin B1 area" ~ "Nuclear Lamina",
+    feature == "Nuclear area"                   ~ "Nuclear Area",
+    feature == "TOM20 area"        ~ "Mitochondria Content",
+    feature == "Mitochondrial links per skeleton"           ~ "Mitochondria Network",
+    feature == "SOX2 area"         ~ "Stem Identity",
+    feature == "FOXA2 area"        ~ "Ventral Midbrain Identity",
+    TRUE                                        ~ "Other"
+  )
+)
+nesc_cat_rna <- tibble(
+  feature = unique(nesc_df$feature[nesc_df$Modality == "RNA"]),
+  category = case_when(
+    feature == "Chromatin organization"                   ~ "Chromatin State",
+    feature == "Cellular senescence"                      ~ "Senescence",
+    feature == "Cellular response to DNA damage stimulus" ~ "DDR",
+    feature == "Mitochondrion organization"               ~ "Mitochondrial Function",
+    feature == "Response to oxidative stress"             ~ "Mitochondrial Function",
+    feature == "Mitophagy"                                ~ "Mitophagy",
+    feature == "Macroautophagy"                           ~ "Autophagy",
+    feature == "Lipid metabolic process"                  ~ "Lipid Metabolism",
+    feature == "SASP"                                     ~ "SASP",
+    feature == "Telomerase activity"                      ~ "Telomeres",
+    feature == "LMNB1"                                    ~ "Nuclear Lamina",
+    feature == "Stem Identity"                            ~ "Stem Identity",
+    feature == "Ventral Midbrain Identity"                ~ "Ventral Midbrain Identity",
+    TRUE                                                  ~ "Other"
+  )
+)
+
+nesc_category_groups <- tibble::tribble(
+  ~category, ~group,
+  "Senescence", "Senescence Hallmarks",
+  "SASP", "Senescence Hallmarks",
+  "Cell Cycle", "Senescence Hallmarks",
+  "Nuclear Lamina", "Senescence Hallmarks",
+  "Nuclear Area", "Senescence Hallmarks",
+  "DDR", "Genome Stability",
+  "DDR GFAP+ Nuclei", "Genome Stability",
+  "DDR TH+ Nuclei", "Genome Stability",
+  "Chromatin State", "Genome Stability",
+  "Telomeres", "Genome Stability",
+  "Cell Death", "Cell Death",
+  "Mitochondria Content", "Mitochondria & Autophagy",
+  "Mitochondria Network", "Mitochondria & Autophagy",
+  "Mitochondria Morphology", "Mitochondria & Autophagy",
+  "Mitochondrial Function", "Mitochondria & Autophagy",
+  "Mitophagy", "Mitochondria & Autophagy",
+  "Autophagy", "Mitochondria & Autophagy",
+  "Stem Identity", "NESC Features",
+  "Ventral Midbrain Identity", "NESC Features",
+  "Astrocyte Content", "Astrocyte Features",
+  "Astrocyte Branching", "Astrocyte Features",
+  "DaN Content", "Dopaminergic Features",
+  "DaN Branching", "Dopaminergic Features",
+  "DaN Fragmentation", "Dopaminergic Features",
+  "Lipid Metabolism", "Lipid Metabolism",
+  "Sphingolipids", "Lipid Metabolism",
+  "Glycerophospholipids", "Lipid Metabolism",
+  "Glycerolipids", "Lipid Metabolism",
+  "Sterol lipids", "Lipid Metabolism",
+  "Prenol lipids", "Lipid Metabolism",
+  "Fatty acyls", "Lipid Metabolism"
+)
+
+nesc_feature_category <- bind_rows(
+  mutate(nesc_cat_icc, Modality = "ICC"),
+  mutate(nesc_cat_rna, Modality = "RNA")
+) %>%
+  left_join(nesc_category_groups, by = "category") %>%
+  mutate(group = ifelse(is.na(group), "Other", group))
+
+nesc_cat_scores <- left_join(nesc_df, nesc_feature_category, by = c("feature", "Modality")) %>%
+  group_by(Sample, category, Modality) %>%
+  summarise(score = mean(Score_z, na.rm = TRUE), .groups = "drop") %>%
+  left_join(nesc_df %>% dplyr::select(Sample, Genotype, Age) %>% distinct(), by = "Sample")
+```
+
+
+*Read hMO features, rename them and compute per-sample category scores.*
+
+```{r load-mo}
+mo_df <- read.csv("../../02_integration/mo/processed_data/datasets/mo_z_finalfig_formatted.csv")
+
+cond_levels_mo <- c("HT YOUNG", "HT AGED", "GC YOUNG", "GC AGED", "PD YOUNG", "PD AGED")
+
+icc_rename_mo <- c(
+  "H2AX_Mask_in_GFAPNuc_by_GFAPMask_mean"    = "\u03b3H2AX in GFAP+ nuclei",
+  "H2AX_Mask_in_THNuc_by_THMask_mean"        = "\u03b3H2AX in TH+ nuclei",
+  "v53BP1_Mask_in_GFAPNuc_by_GFAPMask_mean"  = "53BP1 in GFAP+ nuclei",
+  "v53BP1_Mask_in_THNuc_by_THMask_mean"       = "53BP1 in TH+ nuclei",
+  "GFAPMaskByNuc_mean"                        = "GFAP area",
+  "LinksNormGFAP_mean"                        = "GFAP branching",
+  "THMaskByNuc_mean"                          = "TH area",
+  "LinksNormTH_mean"                          = "TH branching",
+  "THFragmentation_mean"                      = "TH fragmentation",
+  "NucMask_mean"                              = "Nuclear area",
+  "NucPicnotic_over_NucArea_mean"             = "Pyknotic nuclear area"
+)
+qpcr_rename_mo <- c(
+  "CDNK2A"    = "p16/CDKN2A",
+  "HMGB1"     = "HMGB1",
+  "LAMB1"     = "LMNB1",
+  "TP53BP1"   = "TP53BP1",
+  "TH"        = "TH"
+)
+
+mo_df <- mo_df %>%
+  mutate(
+    Genotype = factor(
+      case_when(
+        Line == "A13"  ~ "HT",
+        Line == "T4GC" ~ "GC",
+        Line %in% c("T4M", "338") ~ "PD",
+        TRUE ~ as.character(Genotype)
+      ),
+      levels = c("HT", "GC", "PD")
+    ),
+    Age = factor(
+      ifelse(grepl("YOUNG", Condition_split_new), "YOUNG", "AGED"),
+      levels = c("YOUNG", "AGED")
+    ),
+    Condition_split_new = factor(paste(Genotype, Age), levels = cond_levels_mo),
+    Modality = case_when(
+      tolower(Modality) == "icc"    ~ "ICC",
+      tolower(Modality) == "qpcr"   ~ "qPCR",
+      tolower(Modality) == "lipids" ~ "Lipids",
+      TRUE                          ~ Modality
+    ) %>% factor(levels = c("ICC", "qPCR", "Lipids"))
+  )
+
+icc_features_keep_mo <- names(icc_rename_mo)
+mo_df <- mo_df %>%
+  filter(!(Modality == "ICC" & !feature %in% icc_features_keep_mo))
+
+all_rename_mo <- c(icc_rename_mo, qpcr_rename_mo)
+mo_df <- mo_df %>%
+  mutate(feature = ifelse(feature %in% names(all_rename_mo),
+                          all_rename_mo[feature], feature))
+
+mo_cat_icc <- tibble(
+  feature = unique(mo_df$feature[mo_df$Modality == "ICC"]),
+  category = case_when(
+    feature %in% c("gH2AX/Nucleus", "53BP1/Nucleus") ~ "DDR",
+    feature %in% c("\u03b3H2AX in GFAP+ nuclei",
+                   "53BP1 in GFAP+ nuclei")    ~ "DDR GFAP+ Nuclei",
+    feature %in% c("\u03b3H2AX in TH+ nuclei",
+                   "53BP1 in TH+ nuclei")        ~ "DDR TH+ Nuclei",
+    feature == "GFAP area"                ~ "Astrocyte Content",
+    feature == "GFAP branching"         ~ "Astrocyte Branching",
+    feature == "TH area"                  ~ "DaN Content",
+    feature == "TH branching"           ~ "DaN Branching",
+    feature == "TH fragmentation"            ~ "DaN Fragmentation",
+    feature == "Nuclear area"                ~ "Nuclear Area",
+    feature == "Pyknotic nuclear area"             ~ "Cell Death",
+    TRUE                                     ~ "Other"
+  )
+)
+mo_cat_qpcr <- tibble(
+  feature = unique(mo_df$feature[mo_df$Modality == "qPCR"]),
+  category = case_when(
+    feature %in% c("p16/CDKN2A", "HMGB1")  ~ "Senescence",
+    feature == "LMNB1"                   ~ "Nuclear Lamina",
+    feature == "TP53BP1"                    ~ "DDR",
+    feature == "TH"                         ~ "DaN Content",
+    TRUE                                    ~ "Other"
+  )
+)
+mo_cat_lipids <- tibble(
+  feature = unique(mo_df$feature[mo_df$Modality == "Lipids"]),
+  category = case_when(
+    feature %in% c("Ceramides", "Acidic glycosphingolipids",
+                   "Neutral glycosphingolipids", "Phosphosphingolipids",
+                   "Sphingoid bases")                                ~ "Sphingolipids",
+    feature %in% c("Glycerophosphocholines", "Glycerophosphoethanolamines",
+                   "Glycerophosphoglycerols", "Glycerophosphoinositols",
+                   "Glycerophosphoserines")                          ~ "Glycerophospholipids",
+    feature %in% c("Monoradylglycerols", "Diradylglycerols",
+                   "Triradylglycerols")                              ~ "Glycerolipids",
+    feature == "Sterols"                                             ~ "Sterol lipids",
+    feature == "Quinones and hydroquinones"                          ~ "Prenol lipids",
+    feature == "Fatty esters"                                        ~ "Fatty acyls",
+    TRUE                                                             ~ "Other"
+  )
+)
+
+mo_category_groups <- tibble::tribble(
+  ~category, ~group,
+  "Senescence", "Senescence Hallmarks",
+  "SASP", "Senescence Hallmarks",
+  "Cell Cycle", "Senescence Hallmarks",
+  "Nuclear Lamina", "Senescence Hallmarks",
+  "Nuclear Area", "Senescence Hallmarks",
+  "DDR", "Genome Stability",
+  "DDR GFAP+ Nuclei", "Genome Stability",
+  "DDR TH+ Nuclei", "Genome Stability",
+  "Chromatin State", "Genome Stability",
+  "Telomeres", "Genome Stability",
+  "Cell Death", "Cell Death",
+  "Mitochondria Content", "Mitochondria & Autophagy",
+  "Mitochondria Network", "Mitochondria & Autophagy",
+  "Mitochondria Morphology", "Mitochondria & Autophagy",
+  "Mitochondrial Function", "Mitochondria & Autophagy",
+  "Mitophagy", "Mitochondria & Autophagy",
+  "Autophagy", "Mitochondria & Autophagy",
+  "Stem Identity", "NESC Features",
+  "Ventral Midbrain Identity", "NESC Features",
+  "Astrocyte Content", "Astrocyte Features",
+  "Astrocyte Branching", "Astrocyte Features",
+  "DaN Content", "Dopaminergic Features",
+  "DaN Branching", "Dopaminergic Features",
+  "DaN Fragmentation", "Dopaminergic Features",
+  "Lipid Metabolism", "Lipid Metabolism",
+  "Sphingolipids", "Lipid Metabolism",
+  "Glycerophospholipids", "Lipid Metabolism",
+  "Glycerolipids", "Lipid Metabolism",
+  "Sterol lipids", "Lipid Metabolism",
+  "Prenol lipids", "Lipid Metabolism",
+  "Fatty acyls", "Lipid Metabolism"
+)
+
+mo_feature_category <- bind_rows(
+  mutate(mo_cat_icc,    Modality = "ICC"),
+  mutate(mo_cat_qpcr,   Modality = "qPCR"),
+  mutate(mo_cat_lipids, Modality = "Lipids")
+) %>%
+  left_join(mo_category_groups, by = "category") %>%
+  mutate(group = ifelse(is.na(group), "Other", group))
+
+mo_cat_scores <- left_join(mo_df, mo_feature_category, by = c("feature", "Modality")) %>%
+  group_by(Sample, category, Modality) %>%
+  summarise(score = mean(Score_z, na.rm = TRUE), .groups = "drop") %>%
+  left_join(mo_df %>% dplyr::select(Sample, Genotype, Age) %>% distinct(), by = "Sample")
+```
+
+
+*Read astrocyte features, rename them and compute per-sample category scores.*
+
+```{r load-asc}
+asc_df <- read.csv("../../02_integration/asc/processed_data/datasets/asc_z_finalfig_formatted.csv")
+
+cond_levels_asc <- c("HT YOUNG", "HT AGED", "PD YOUNG", "PD AGED")
+
+icc_rename_asc <- c(
+  "a53BP1ByNc_mean"                    = "53BP1 area",
+  "Ki67ByNc_mean"                      = "Ki-67 area",
+  "BP21ByNuc_mean"                     = "p21 area",
+  "CC3ByNc_mean"                       = "CC3 area",
+  "AreaLamin_over_AreaNuclei"          = "Lamin B1 area",
+  "MitoArea_per_nucleus"               = "TOM20 area",
+  "MitoBodycountByMitocount_mean"      = "Mitochondrial bodies per mitochondrion",
+  "MitoShapeBySurface_mean"            = "Mitochondrial shape index",
+  "TotalLinkCount_per_skel"            = "Mitochondrial links per skeleton"
+)
+betagal_rename_asc <- c(
+  "betaGalAreaTotal_mean"    = "SA-\u03b2-gal area",
+  "NucAreaTotal_norm_mean"   = "Nuclear area"
+)
+livecell_rename_asc <- c(
+  "Mitophagy_fraction_area" = "Mitophagy fraction"
+)
+
+asc_df <- asc_df %>%
+  filter(!feature %in% c(
+    "MitoPerimPixels_per_nucleus",
+    "MeanMitoVol_mean",
+    "LinksPerMitoMean_mean",
+    "TotMitoVolume_per_nucleus",
+    "MitoBodyPixels_per_nucleus"
+  ))
+
+asc_df <- asc_df %>%
+  mutate(
+    Condition_split_new = factor(Condition_split_new, levels = cond_levels_asc),
+    Genotype = factor(sub(" .*", "", Condition_split_new), levels = c("HT","PD")),
+    Age      = factor(sub(".* ", "", Condition_split_new), levels = c("YOUNG","AGED")),
+    Modality = case_when(
+      tolower(Modality) == "icc"      ~ "ICC",
+      tolower(Modality) == "betagal"  ~ "BetaGal",
+      tolower(Modality) == "livecell" ~ "LiveCell",
+      TRUE                            ~ Modality
+    ) %>% factor(levels = c("BetaGal", "ICC", "LiveCell"))
+  )
+
+all_rename_asc <- c(icc_rename_asc, betagal_rename_asc, livecell_rename_asc)
+asc_df <- asc_df %>%
+  mutate(feature = ifelse(feature %in% names(all_rename_asc),
+                          all_rename_asc[feature], feature))
+
+asc_cat_icc <- tibble(
+  feature = unique(asc_df$feature[asc_df$Modality == "ICC"]),
+  category = case_when(
+    feature == "53BP1 area"                   ~ "DDR",
+    feature == "Ki-67 area"                   ~ "Cell Cycle",
+    feature == "p21 area"                     ~ "Senescence",
+    feature == "CC3 area"           ~ "Cell Death",
+    feature == "Lamin B1 area"                 ~ "Nuclear Lamina",
+    feature == "TOM20 area"            ~ "Mitochondria Content",
+    feature %in% c("Mitochondrial bodies per mitochondrion",
+                   "Mitochondrial shape index")        ~ "Mitochondria Morphology",
+    feature == "Mitochondrial links per skeleton"              ~ "Mitochondria Network",
+    TRUE                                                   ~ "Other"
+  )
+)
+asc_cat_betagal <- tibble(
+  feature = unique(asc_df$feature[asc_df$Modality == "BetaGal"]),
+  category = case_when(
+    feature == "SA-\u03b2-gal area"  ~ "Senescence",
+    feature == "Nuclear area" ~ "Nuclear Area",
+    TRUE                      ~ "Other"
+  )
+)
+asc_cat_livecell <- tibble(
+  feature = unique(asc_df$feature[asc_df$Modality == "LiveCell"]),
+  category = case_when(
+    feature == "Mitophagy fraction" ~ "Mitophagy",
+    TRUE                            ~ "Other"
+  )
+)
+
+asc_category_groups <- tibble::tribble(
+  ~category, ~group,
+  "Senescence", "Senescence Hallmarks",
+  "SASP", "Senescence Hallmarks",
+  "Cell Cycle", "Senescence Hallmarks",
+  "Nuclear Lamina", "Senescence Hallmarks",
+  "Nuclear Area", "Senescence Hallmarks",
+  "DDR", "Genome Stability",
+  "DDR GFAP+ Nuclei", "Genome Stability",
+  "DDR TH+ Nuclei", "Genome Stability",
+  "Chromatin State", "Genome Stability",
+  "Telomeres", "Genome Stability",
+  "Cell Death", "Cell Death",
+  "Mitochondria Content", "Mitochondria & Autophagy",
+  "Mitochondria Network", "Mitochondria & Autophagy",
+  "Mitochondria Morphology", "Mitochondria & Autophagy",
+  "Mitochondrial Function", "Mitochondria & Autophagy",
+  "Mitophagy", "Mitochondria & Autophagy",
+  "Autophagy", "Mitochondria & Autophagy",
+  "Stem Identity", "NESC Features",
+  "Ventral Midbrain Identity", "NESC Features",
+  "Astrocyte Content", "Astrocyte Features",
+  "Astrocyte Branching", "Astrocyte Features",
+  "DaN Content", "Dopaminergic Features",
+  "DaN Branching", "Dopaminergic Features",
+  "DaN Fragmentation", "Dopaminergic Features",
+  "Lipid Metabolism", "Lipid Metabolism",
+  "Sphingolipids", "Lipid Metabolism",
+  "Glycerophospholipids", "Lipid Metabolism",
+  "Glycerolipids", "Lipid Metabolism",
+  "Sterol lipids", "Lipid Metabolism",
+  "Prenol lipids", "Lipid Metabolism",
+  "Fatty acyls", "Lipid Metabolism"
+)
+
+asc_feature_category <- bind_rows(
+  mutate(asc_cat_icc,      Modality = "ICC"),
+  mutate(asc_cat_betagal,  Modality = "BetaGal"),
+  mutate(asc_cat_livecell, Modality = "LiveCell")
+) %>%
+  left_join(asc_category_groups, by = "category") %>%
+  mutate(group = ifelse(is.na(group), "Other", group))
+
+asc_cat_scores <- left_join(asc_df, asc_feature_category, by = c("feature", "Modality")) %>%
+  group_by(Sample, category, Modality) %>%
+  summarise(score = mean(Score_z, na.rm = TRUE), .groups = "drop") %>%
+  left_join(asc_df %>% dplyr::select(Sample, Genotype, Age) %>% distinct(), by = "Sample")
+```
+
+
+## SECTION 2 — Per-genotype emmeans contrasts (per cell type)
+
+*Estimate per-genotype aging contrasts on category scores for each cell type.*
+
+```{r emmeans-contrasts}
+compute_cat_geno_contrasts <- function(cat_scores, genotype_levels, contrasts_list,
+                                       min_design_cells) {
+  cat_scores %>%
+    distinct(category, Modality) %>%
+    pmap_dfr(function(category, Modality) {
+      df <- cat_scores %>%
+        filter(category == !!category, Modality == !!Modality)
+      design <- df %>%
+        dplyr::select(Sample, Genotype, Age) %>% distinct() %>%
+        count(Genotype, Age)
+      if (nrow(design) < min_design_cells) return(NULL)
+      m <- tryCatch(lm(score ~ Genotype * Age, data = df), error = function(e) NULL)
+      if (is.null(m)) return(NULL)
+      tryCatch({
+        emm <- emmeans(m, ~ Genotype * Age)
+        contrast(emm, method = contrasts_list) %>%
+          as.data.frame() %>%
+          mutate(category = category, Modality = Modality)
+      }, error = function(e) NULL)
+    })
+}
+
+nesc_contrasts <- list(
+  aging_HT = c(-1,  0,  0,  1,  0,  0),
+  aging_GC = c( 0, -1,  0,  0,  1,  0),
+  aging_PD = c( 0,  0, -1,  0,  0,  1)
+)
+nesc_tests <- compute_cat_geno_contrasts(nesc_cat_scores, c("HT","GC","PD"),
+                                          nesc_contrasts, 6)
+
+mo_contrasts <- list(
+  aging_HT = c(-1,  0,  0,  1,  0,  0),
+  aging_GC = c( 0, -1,  0,  0,  1,  0),
+  aging_PD = c( 0,  0, -1,  0,  0,  1)
+)
+mo_tests <- compute_cat_geno_contrasts(mo_cat_scores, c("HT","GC","PD"),
+                                        mo_contrasts, 6)
+
+asc_contrasts <- list(
+  aging_HT = c(-1,  0,  1,  0),
+  aging_PD = c( 0, -1,  0,  1)
+)
+asc_tests <- compute_cat_geno_contrasts(asc_cat_scores, c("HT","PD"),
+                                         asc_contrasts, 4)
+```
+
+
+## SECTION 3 — Build combined heatmap data
+
+*Merge aging effects with BH-FDR p-values and order categories for the heatmap.*
+
+```{r build-combined}
+build_heatmap_df <- function(cat_scores, tests, category_groups_tbl,
+                              genotype_levels, cell_type) {
+
+  age_by_geno <- cat_scores %>%
+    group_by(category, Modality, Genotype, Age) %>%
+    summarise(mean_score = mean(score, na.rm = TRUE), .groups = "drop") %>%
+    pivot_wider(names_from = Age, values_from = mean_score) %>%
+    mutate(age_effect = AGED - YOUNG)
+
+  hdf <- age_by_geno %>%
+    left_join(
+      tests %>%
+        mutate(Genotype = gsub("aging_", "", contrast)) %>%
+        dplyr::select(category, Modality, Genotype, p.value),
+      by = c("category", "Modality", "Genotype")
+    ) %>%
+    left_join(category_groups_tbl, by = "category") %>%
+    dplyr::group_by(Genotype) %>%
+    dplyr::mutate(p.adj = p.adjust(p.value, method = "BH")) %>%
+    dplyr::ungroup() %>%
+    mutate(
+      group = ifelse(is.na(group), "Other", group),
+      sig_shape = case_when(
+        is.na(p.adj) ~ NA_integer_,
+        p.adj < 0.05 ~ 16L,
+        p.adj < 0.1  ~ 1L,
+        TRUE         ~ NA_integer_
+      ),
+      Genotype       = factor(Genotype, levels = genotype_levels),
+      CellType       = cell_type
+    )
+
+  consist <- hdf %>%
+    group_by(category, Modality) %>%
+    summarise(
+      same_dir = all(age_effect > 0, na.rm = TRUE) | all(age_effect < 0, na.rm = TRUE),
+      n_sig    = sum(p.adj < 0.05, na.rm = TRUE),
+      robust   = same_dir & n_sig >= 2,
+      .groups  = "drop"
+    )
+  hdf <- hdf %>% left_join(consist, by = c("category", "Modality"))
+
+  hdf
+}
+
+hdf_nesc <- build_heatmap_df(nesc_cat_scores, nesc_tests, nesc_category_groups,
+                              c("HT","GC","PD"), "NESC")
+hdf_mo   <- build_heatmap_df(mo_cat_scores,   mo_tests,   mo_category_groups,
+                              c("HT","GC","PD"), "MO")
+hdf_asc  <- build_heatmap_df(asc_cat_scores,  asc_tests,  asc_category_groups,
+                              c("HT","PD"),     "ASC")
+
+all_mod_levels <- c("ICC", "RNA", "BetaGal", "LiveCell", "qPCR", "Lipids")
+
+combined_df <- bind_rows(hdf_nesc, hdf_mo, hdf_asc) %>%
+  mutate(
+    CellType = factor(CellType, levels = c("NESC", "ASC", "MO")),
+    Modality = factor(Modality, levels = all_mod_levels),
+    group    = factor(group, levels = names(group_colors))
+  ) %>%
+  filter(!is.na(group))
+
+cat_order_ref <- combined_df %>%
+  filter(Genotype == "HT") %>%
+  group_by(category, group) %>%
+  summarise(mean_eff = mean(age_effect, na.rm = TRUE), .groups = "drop") %>%
+  arrange(group, mean_eff) %>%
+  distinct(category, .keep_all = TRUE)
+
+combined_df <- combined_df %>%
+  mutate(category = factor(category, levels = cat_order_ref$category))
+
+max_eff <- max(abs(combined_df$age_effect), na.rm = TRUE)
+```
+
+
+## SECTION 3B — Leave-one-modality-out sensitivity analysis
+
+Within a category × modality cell modalities are never pooled, so removing a modality cannot change that cell's estimate. What it can change is a conclusion drawn from several readouts TOGETHER. This section rebuilds the composite signature — the unweighted mean of the retained category × modality scores of a sample — with each modality removed in turn, and re-estimates the same per-genotype aging contrasts on it, at three levels:
+
+      Overall         every category of the cell type
+      Macro category  the categories of one macro-group   <- what the figure shows
+      Category        one category, on its own
+
+Everything stays inside one cell type: each composite, contrast and FDR family is built from that cell type's own data, and nothing is pooled across NESCs, astrocytes and hMOs.
+
+A level supported by a single modality cannot move when another modality is dropped, and disappears when its own is; it is flagged `invariant_by_design` and excluded from the verdict. 36 of the 43 categories rest on one modality (28 of them on a single feature), which is why the FIGURE is drawn at macro-group level — there 7 of 12 groups combine two modalities, so the test has something to bite on. The category rows stay in the exported table as supporting detail.
+
+NESC. The NESC ICC and RNA-seq readouts come from different cultures: the young samples are the same passages (P5-P7) but the aged ICC cultures are P19-P21 and the aged RNA-seq cultures P17-P19, so no sample carries both modalities and a per-sample composite would simply stack two sets of samples. For NESCs the composite is therefore built within each modality and the two modality-specific aging contrasts are combined by inverse-variance weighting (fixed-effect meta-analysis; t test with Welch-Satterthwaite df). Dropping a modality leaves that modality's own estimate. Pairing ICC and RNA-seq samples by line x age x derivation (unit_key argument below) gives the same direction and the same conclusion for every level, so only the combined version is reported. Astrocytes and hMOs carry every modality on the same samples and keep the per-sample composite.
+
+*Refit composite aging contrasts with each modality left out in turn.*
+
+```{r leave-one-modality-out}
+BASELINE <- "All modalities"
+
+lomo_one <- function(cat_scores, groups_tbl, contrasts_list, min_cells, cell_type,
+                     combine = c("sample", "estimate"), unit_key = NULL) {
+  combine <- match.arg(combine)
+
+  if (!is.null(unit_key)) {
+    cat_scores <- cat_scores %>%
+      dplyr::left_join(unit_key, by = "Sample") %>%
+      dplyr::mutate(Sample = Unit) %>%
+      dplyr::select(-Unit)
+  }
+
+  cs <- cat_scores %>%
+    left_join(groups_tbl, by = "category") %>%
+    mutate(group = ifelse(is.na(group), "Other", group))
+
+  n_cells_expected <- length(contrasts_list[[1]])
+  mods <- sort(unique(as.character(cs$Modality)))
+
+  levels_tbl <- dplyr::bind_rows(
+    tibble(Level_type = "Overall",        Level = "Overall"),
+    tibble(Level_type = "Macro category", Level = sort(unique(as.character(cs$group)))),
+    tibble(Level_type = "Category",       Level = sort(unique(as.character(cs$category))))
+  )
+
+  level_mods <- dplyr::bind_rows(
+    cs %>% dplyr::summarise(Level_type = "Overall", Level = "Overall",
+                            n_modalities = dplyr::n_distinct(Modality)),
+    cs %>% dplyr::distinct(group, Modality) %>%
+      dplyr::count(group, name = "n_modalities") %>%
+      dplyr::transmute(Level_type = "Macro category", Level = group, n_modalities),
+    cs %>% dplyr::distinct(category, Modality) %>%
+      dplyr::count(category, name = "n_modalities") %>%
+      dplyr::transmute(Level_type = "Category", Level = category, n_modalities)
+  )
+
+  cat_group <- cs %>%
+    dplyr::distinct(category, group) %>%
+    dplyr::group_by(category) %>%
+    dplyr::summarise(macro_group = paste(sort(unique(group)), collapse = " | "),
+                     .groups = "drop") %>%
+    dplyr::rename(Level = category)
+
+  fit_core <- function(df, level_type, level, dropped) {
+    agg <- df %>%
+      group_by(Sample, Genotype, Age) %>%
+      summarise(score             = mean(score, na.rm = TRUE),
+                n_categories      = dplyr::n_distinct(category),
+                n_modalities_used = dplyr::n_distinct(Modality),
+                .groups = "drop")
+
+    occupied <- agg %>% distinct(Genotype, Age) %>% nrow()
+    if (occupied < min_cells || occupied != n_cells_expected) return(NULL)
+
+    m <- tryCatch(lm(score ~ Genotype * Age, data = agg), error = function(e) NULL)
+    if (is.null(m)) return(NULL)
+
+    tryCatch({
+      emm <- emmeans(m, ~ Genotype * Age)
+      contrast(emm, method = contrasts_list) %>%
+        as.data.frame() %>%
+        mutate(CellType          = cell_type,
+               Level_type        = level_type,
+               Level             = level,
+               Dropped           = dropped,
+               n_categories      = max(agg$n_categories),
+               n_modalities_used = max(agg$n_modalities_used),
+               n_samples         = nrow(agg))
+    }, error = function(e) NULL)
+  }
+
+  fit_one <- function(df, level_type, level, dropped) {
+    if (combine == "sample" || dplyr::n_distinct(df$Modality) == 1)
+      return(fit_core(df, level_type, level, dropped))
+    per <- purrr::map_dfr(split(df, as.character(df$Modality)),
+                          fit_core, level_type = level_type, level = level, dropped = dropped)
+    if (is.null(per) || nrow(per) == 0) return(NULL)
+    per %>%
+      dplyr::group_by(contrast, CellType, Level_type, Level, Dropped) %>%
+      dplyr::summarise(
+        w_sum             = sum(1 / SE^2),
+        estimate_c        = sum(estimate / SE^2) / w_sum,
+        SE_c              = sqrt(1 / w_sum),
+        df_c              = SE_c^4 / sum(((1 / SE^2) / w_sum)^4 * SE^4 / df),
+        n_categories      = sum(n_categories),
+        n_modalities_used = dplyr::n(),
+        n_samples         = sum(n_samples),
+        .groups = "drop") %>%
+      dplyr::transmute(contrast, estimate = estimate_c, SE = SE_c, df = df_c,
+                       t.ratio = estimate_c / SE_c,
+                       p.value = 2 * stats::pt(-abs(estimate_c / SE_c), df_c),
+                       CellType, Level_type, Level, Dropped,
+                       n_categories, n_modalities_used, n_samples) %>%
+      as.data.frame()
+  }
+
+  purrr::map_dfr(c(BASELINE, mods), function(drop) {
+    keep <- if (drop == BASELINE) cs else dplyr::filter(cs, as.character(Modality) != drop)
+    if (nrow(keep) == 0) return(NULL)
+    purrr::map2_dfr(levels_tbl$Level_type, levels_tbl$Level, function(lt, lv) {
+      sub <- switch(lt,
+                    "Overall"        = keep,
+                    "Macro category" = dplyr::filter(keep, group    == lv),
+                    "Category"       = dplyr::filter(keep, category == lv))
+      if (nrow(sub) == 0) return(NULL)
+      fit_one(sub, lt, lv, drop)
+    })
+  }) %>%
+    dplyr::left_join(level_mods, by = c("Level_type", "Level")) %>%
+    dplyr::left_join(cat_group,  by = "Level") %>%
+    dplyr::mutate(macro_group = ifelse(Level_type == "Category",
+                                       macro_group, NA_character_))
+}
+
+lomo <- dplyr::bind_rows(
+  lomo_one(nesc_cat_scores, nesc_category_groups, nesc_contrasts, 6, "NESC",
+           combine = "estimate"),
+  lomo_one(asc_cat_scores,  asc_category_groups,  asc_contrasts,  4, "ASC"),
+  lomo_one(mo_cat_scores,   mo_category_groups,   mo_contrasts,   6, "MO")
+) %>%
+  dplyr::mutate(Genotype = sub("^aging_", "", contrast))
+
+lomo <- lomo %>%
+  dplyr::group_by(CellType, Genotype, Dropped, Level_type) %>%
+  dplyr::mutate(p.adj = p.adjust(p.value, method = "BH")) %>%
+  dplyr::ungroup()
+
+lomo <- lomo %>%
+  dplyr::left_join(
+    lomo %>%
+      dplyr::filter(Dropped == BASELINE) %>%
+      dplyr::select(CellType, Level_type, Level, Genotype,
+                    estimate_full = estimate, p.adj_full = p.adj),
+    by = c("CellType", "Level_type", "Level", "Genotype")
+  ) %>%
+  dplyr::mutate(
+    delta               = estimate - estimate_full,
+    direction_kept      = sign(estimate) == sign(estimate_full),
+    significant_full    = p.adj_full < 0.05,
+    significant_drop    = p.adj      < 0.05,
+    conclusion_kept     = direction_kept & (significant_full == significant_drop),
+    invariant_by_design = n_modalities == 1 & Dropped != BASELINE
+  ) %>%
+  dplyr::select(CellType, Level_type, Level, macro_group, Dropped, Genotype,
+                n_categories, n_modalities, n_modalities_used, n_samples,
+                estimate, SE, df, t.ratio, p.value, p.adj,
+                estimate_full, p.adj_full, delta,
+                direction_kept, significant_full, significant_drop,
+                conclusion_kept, invariant_by_design) %>%
+  dplyr::arrange(CellType, Level_type, Level, Genotype, Dropped)
+
+lomo %>%
+  dplyr::filter(Dropped != BASELINE, !invariant_by_design) %>%
+  dplyr::group_by(CellType, Level_type) %>%
+  dplyr::summarise(tests           = dplyr::n(),
+                   direction_kept  = sum(direction_kept),
+                   conclusion_kept = sum(conclusion_kept),
+                   max_abs_delta   = max(abs(delta)),
+                   .groups = "drop") %>%
+  print()
+
+lomo %>%
+  dplyr::filter(Dropped == BASELINE) %>%
+  dplyr::group_by(CellType, Level_type) %>%
+  dplyr::summarise(levels          = dplyr::n_distinct(Level),
+                   single_modality = dplyr::n_distinct(Level[n_modalities == 1]),
+                   .groups = "drop") %>%
+  print()
+
+lomo_fig_df <- lomo %>%
+  dplyr::filter(Level_type %in% c("Overall", "Macro category"))
+
+lomo_levels  <- c("Overall", sort(setdiff(unique(lomo_fig_df$Level), "Overall")))
+lomo_drops   <- c(BASELINE, sort(setdiff(unique(lomo_fig_df$Dropped), BASELINE)))
+lomo_palette <- c("#2F2F2F", "#1d457f", "#d1495b", "#edae49", "#8b4769",
+                  "#95caa6", "#6a4c93", "#00798c")[seq_along(lomo_drops)]
+names(lomo_palette) <- lomo_drops
+
+lomo_fig_df <- lomo_fig_df %>%
+  dplyr::mutate(Level    = factor(Level,   levels = rev(lomo_levels)),
+                Dropped  = factor(Dropped, levels = lomo_drops),
+                CellType = factor(CellType, levels = c("NESC", "ASC", "MO")))
+
+lomo_multi <- lomo %>%
+  dplyr::filter(Dropped == BASELINE, Level_type == "Macro category") %>%
+  dplyr::distinct(CellType, Level, n_modalities)
+
+p_lomo <- ggplot(lomo_fig_df,
+                 aes(x = estimate, y = Level, colour = Dropped, shape = Dropped)) +
+  geom_vline(xintercept = 0, linetype = "dashed", colour = "grey60", linewidth = 0.4) +
+  geom_linerange(aes(xmin = estimate - SE, xmax = estimate + SE),
+                 position = position_dodge(width = 0.7), linewidth = 0.4,
+                 show.legend = FALSE) +
+  geom_point(size = 2.3, position = position_dodge(width = 0.7)) +
+  facet_grid(CellType ~ Genotype, scales = "free_y", space = "free_y") +
+  scale_colour_manual(values = lomo_palette, name = "Modality removed") +
+  scale_shape_manual(values = setNames(c(18, rep(16, length(lomo_drops) - 1)),
+                                       lomo_drops),
+                     name = "Modality removed") +
+  labs(
+    title    = "Leave-one-modality-out: composite aging effect",
+    subtitle = paste("Diamond = all modalities; each circle repeats the contrast with one modality removed.",
+                     sprintf("Shown at macro-group level, where %d of %d groups combine two or more modalities.",
+                             sum(lomo_multi$n_modalities > 1), nrow(lomo_multi)),
+                     "NESC: ICC and RNA-seq aging estimates combined by inverse-variance weighting (different cultures).",
+                     sep = "\n"),
+    x        = "Aging effect of the composite score (AGED − YOUNG)",
+    y        = ""
+  ) +
+  theme(legend.position = "right",
+        axis.text.y     = element_text(size = 8.5),
+        plot.subtitle   = element_text(size = 8),
+        panel.spacing   = unit(0.6, "lines"))
+
+p_lomo
+```
+
+
+## SECTION 4 — Plot
+
+*Draw the combined category-level genotype heatmap with FDR symbols.*
+
+```{r combined-heatmap, fig.width=18, fig.height=10}
+ct_colors <- c("NESC" = "grey35", "ASC" = "grey35", "MO" = "grey35")
+
+ct_levels <- levels(combined_df$CellType)
+ct_bg  <- lapply(ct_levels, function(ct) element_rect(fill = ct_colors[ct], color = NA))
+ct_txt <- lapply(ct_levels, function(ct) element_text(color = "white", face = "bold", size = 10))
+
+mod_in_data <- levels(droplevels(combined_df$Modality))
+mod_bg  <- lapply(mod_in_data, function(m) element_rect(fill = "grey95", color = "grey80"))
+mod_txt <- lapply(mod_in_data, function(m) element_text(color = "grey20", face = "bold", size = 8))
+
+grps_present <- levels(droplevels(combined_df$group))
+y_bg <- lapply(grps_present, function(g) element_rect(fill = group_colors[g], color = NA))
+y_txt <- lapply(grps_present, function(g) {
+  rgb_vals <- col2rgb(group_colors[g])
+  lum <- (0.299 * rgb_vals[1] + 0.587 * rgb_vals[2] + 0.114 * rgb_vals[3]) / 255
+  txt_col <- ifelse(lum < 0.5, "white", "black")
+  element_text(color = txt_col, face = "bold", size = 8)
+})
+
+p_combined <- ggplot(
+  combined_df,
+  aes(x = Genotype, y = category, fill = age_effect)
+) +
+  geom_tile(color = "white", linewidth = 0.3) +
+  geom_point(aes(shape = sig_shape), size = 2.5, color = "black",
+             show.legend = FALSE, na.rm = TRUE) +
+  scale_shape_identity() +
+  facet_nested(
+    group ~ CellType + Modality,
+    scales   = "free",
+    space    = "free",
+    strip    = strip_nested(
+      background_x = c(ct_bg, mod_bg),
+      text_x       = c(ct_txt, mod_txt),
+      background_y = y_bg,
+      text_y       = y_txt
+    ),
+    nest_line = element_line(colour = "grey50", linewidth = 0.3)
+  ) +
+  scale_fill_gradient2(
+    low      = "#2166AC",
+    mid      = "white",
+    high     = "#B2182B",
+    midpoint = 0,
+    limits   = c(-max_eff, max_eff),
+    name     = "Aging effect\n(AGED \u2212 YOUNG)"
+  ) +
+  labs(
+    title    = "Per-genotype aging effects — category level (all cell types)",
+    subtitle = expression(paste(
+      "\u25CF", " FDR<0.05  ", "\u25CB", " FDR<0.1;  ",
+      "outlined = consistent across genotypes"
+    )),
+    x = "Genotype",
+    y = ""
+  ) +
+  theme(
+    axis.text.y          = element_text(size = 8),
+    axis.text.x          = element_text(size = 8, angle = 45, hjust = 1),
+    strip.text.y.right   = element_text(angle = 0, hjust = 0),
+    strip.text.x         = element_text(size = 9),
+    panel.spacing.x      = unit(0.15, "lines"),
+    panel.spacing.y      = unit(0.15, "lines"),
+    legend.position      = "right",
+    plot.title           = element_text(size = 13, face = "bold", hjust = 0.5),
+    plot.subtitle        = element_text(size = 9, hjust = 0.5)
+  )
+
+p_combined
+```
+
+
+## SECTION 4B — Merged-Replicates Feature Heatmap (stacked NESC → ASC → MO)
+
+v3 ADDITION: a single feature-level heatmap stacked vertically by cell type. Each cell = mean Score_z across biological replicates for that condition. Rows are grouped by CellType → Modality → macro-group → category → feature; columns are all 6 conditions (HT/GC/PD × YOUNG/AGED). ASC only contributes HT and PD columns, so its GC YOUNG / GC AGED cells are left blank (NA).
+
+*Build clustered feature × condition heatmaps of replicate means per cell type.*
+
+```{r combined-merged-heatmap, fig.width=11, fig.height=22}
+cond_levels_all <- c("HT YOUNG", "HT AGED", "GC YOUNG", "GC AGED", "PD YOUNG", "PD AGED")
+
+build_merged_long <- function(df, cell_type, fcat_tbl) {
+  df %>%
+    mutate(Condition_split_new = factor(as.character(Condition_split_new),
+                                        levels = cond_levels_all)) %>%
+    group_by(feature, Modality, Condition_split_new) %>%
+    summarise(mean_score = mean(Score_z, na.rm = TRUE), .groups = "drop") %>%
+    complete(feature, Modality, Condition_split_new) %>%
+    pivot_wider(names_from = Condition_split_new, values_from = mean_score) %>%
+    inner_join(fcat_tbl %>% dplyr::select(feature, Modality),
+               by = c("feature", "Modality")) %>%
+    mutate(CellType = cell_type) %>%
+    left_join(fcat_tbl, by = c("feature", "Modality")) %>%
+    dplyr::select(CellType, Modality, group, category, feature,
+           any_of(cond_levels_all))
+}
+
+nesc_long <- build_merged_long(nesc_df, "NESC", nesc_feature_category)
+asc_long  <- build_merged_long(asc_df,  "ASC",  asc_feature_category)
+mo_long   <- build_merged_long(mo_df,   "MO",   mo_feature_category)
+
+all_modality_levels <- unique(c(
+  levels(nesc_df$Modality),
+  levels(asc_df$Modality),
+  levels(mo_df$Modality)
+))
+
+all_category_levels <- unique(c(
+  nesc_category_groups$category,
+  asc_category_groups$category,
+  mo_category_groups$category,
+  "Other"
+))
+
+combined_long <- bind_rows(nesc_long, asc_long, mo_long) %>%
+  mutate(
+    CellType = factor(CellType, levels = c("NESC", "ASC", "MO")),
+    Modality = factor(Modality, levels = all_modality_levels),
+    group    = factor(group,    levels = names(group_colors)),
+    category = factor(category, levels = all_category_levels)
+  ) %>%
+  arrange(CellType, Modality, group, category, feature)
+
+combined_long <- combined_long %>%
+  group_by(feature) %>%
+  mutate(
+    row_label = if (n_distinct(CellType) > 1) paste0(feature, " (", CellType, ")") else feature
+  ) %>%
+  ungroup()
+
+merged_mat <- combined_long %>%
+  dplyr::select(row_label, any_of(cond_levels_all)) %>%
+  column_to_rownames("row_label") %>%
+  as.matrix()
+
+row_annot <- combined_long %>%
+  dplyr::select(row_label, CellType, Modality, group) %>%
+  column_to_rownames("row_label")
+
+modality_palette <- c(
+  "ICC"      = "#1d457f",
+  "RNA"      = "#d1495b",
+  "qPCR"     = "#d1495b",
+  "Lipids"   = "#edae49",
+  "BetaGal"  = "#8b4769",
+  "LiveCell" = "#95caa6"
+)
+
+
+max_abs <- max(abs(merged_mat), na.rm = TRUE)
+breaks  <- seq(-max_abs, max_abs, length.out = 101)
+
+
+
+make_celltype_heatmap <- function(ct) {
+  mat_ct        <- merged_mat[row_annot$CellType == ct, , drop = FALSE]
+  row_annot_ct  <- row_annot[row_annot$CellType == ct, , drop = FALSE]
+
+  row_annot_ct$CellType <- NULL
+  row_annot_ct$Modality <- droplevels(row_annot_ct$Modality)
+  row_annot_ct$group    <- droplevels(row_annot_ct$group)
+
+  annot_colors_ct <- list(
+    Modality = modality_palette[levels(row_annot_ct$Modality)],
+    group    = group_colors[base::intersect(names(group_colors),
+                                       levels(row_annot_ct$group))]
+  )
+
+  keep_cols <- colSums(!is.na(mat_ct)) > 0
+  mat_ct    <- mat_ct[, keep_cols, drop = FALSE]
+
+  keep_rows <- rowSums(!is.na(mat_ct)) > 0
+  if (any(!keep_rows)) {
+    message(ct, ": dropping all-NA feature(s) before clustering: ",
+            paste(rownames(mat_ct)[!keep_rows], collapse = ", "))
+  }
+  mat_ct       <- mat_ct[keep_rows, , drop = FALSE]
+  row_annot_ct <- row_annot_ct[keep_rows, , drop = FALSE]
+
+  pheatmap(
+    mat_ct,
+    annotation_row    = row_annot_ct,
+    annotation_colors = annot_colors_ct,
+    cluster_rows      = TRUE,
+    cluster_cols      = TRUE,
+    na_col            = "#4a4a4a",
+    color             = colorRampPalette(c("#2166AC", "white", "#B2182B"))(100),
+    breaks            = breaks,
+    fontsize_row      = 7,
+    fontsize_col      = 9,
+    cellwidth         = 22,
+    cellheight        = 11,
+    angle_col         = 45,
+    border_color      = NA,
+    main              = paste0(ct, " \u2014 features \u00d7 condition (clustered)"),
+    silent            = TRUE
+  )
+}
+
+p_nesc_merged <- make_celltype_heatmap("NESC")
+p_asc_merged  <- make_celltype_heatmap("ASC")
+p_mo_merged   <- make_celltype_heatmap("MO")
+```
+
+
+## SECTION 5 — Feature Mapping Tables (GT)
+
+*Render the feature-to-category mapping tables with gt.*
+
+```{r feature-mapping-tables, fig.width=12}
+library(gt)
+
+macro_bg <- group_colors
+macro_fg <- sapply(macro_bg, function(hex) {
+  rgb <- col2rgb(hex)
+  lum <- (0.299 * rgb[1] + 0.587 * rgb[2] + 0.114 * rgb[3]) / 255
+  ifelse(lum < 0.5, "white", "black")
+})
+
+build_mapping <- function(feature_category_tbl) {
+  feature_category_tbl %>%
+    dplyr::select(`Feature Name` = feature, Category = category,
+           `Macro Category` = group, Modality)
+}
+
+render_mapping_gt <- function(mapping_df, title, subtitle) {
+  tbl <- mapping_df %>%
+    gt() %>%
+    tab_header(title = title, subtitle = subtitle) %>%
+    cols_align(align = "left") %>%
+    tab_style(
+      style = list(
+        cell_text(weight = "bold", color = "white", size = px(12)),
+        cell_fill(color = "#2F2F2F")
+      ),
+      locations = cells_column_labels()
+    ) %>%
+    tab_style(
+      style = cell_text(size = px(11)),
+      locations = cells_body()
+    ) %>%
+    tab_options(
+      table.font.names = "Arial",
+      heading.title.font.size = px(16),
+      heading.subtitle.font.size = px(12),
+      table.border.top.color = "grey50",
+      column_labels.border.bottom.color = "grey50"
+    )
+
+  for (mc in names(macro_bg)) {
+    rows_idx <- which(mapping_df$`Macro Category` == mc)
+    if (length(rows_idx) > 0) {
+      tbl <- tbl %>%
+        tab_style(
+          style = list(
+            cell_fill(color = macro_bg[mc]),
+            cell_text(color = macro_fg[mc], weight = "bold")
+          ),
+          locations = cells_body(columns = `Macro Category`, rows = rows_idx)
+        )
+    }
+  }
+  tbl
+}
+
+nesc_mapping <- build_mapping(nesc_feature_category)
+gt_nesc <- render_mapping_gt(nesc_mapping,
+  title    = "NESC — Neural Stem Cells",
+  subtitle = paste(nrow(nesc_mapping), "features"))
+gt_nesc
+
+asc_mapping <- build_mapping(asc_feature_category)
+gt_asc <- render_mapping_gt(asc_mapping,
+  title    = "ASC — Astrocytes",
+  subtitle = paste(nrow(asc_mapping), "features"))
+gt_asc
+
+mo_mapping <- build_mapping(mo_feature_category)
+gt_mo <- render_mapping_gt(mo_mapping,
+  title    = "MO — Midbrain Organoids",
+  subtitle = paste(nrow(mo_mapping), "features"))
+gt_mo
+```
+
+
+## SECTION 6 — Export
+
+*Save the Figure 5 panels, sensitivity plot and heatmap data tables.*
+
+```{r export, results = 'asis'}
+dir.create("processed_data/figures/PDF", recursive = TRUE, showWarnings = FALSE)
+dir.create("processed_data/figures/PNG", recursive = TRUE, showWarnings = FALSE)
+dir.create("processed_data/results", recursive = TRUE, showWarnings = FALSE)
+
+save_plot <- function(plot, name, width, height) {
+  ggsave(paste0("processed_data/figures/PDF/", name, ".pdf"),
+         plot = plot, width = width, height = height, units = "in")
+  ggsave(paste0("processed_data/figures/PNG/", name, ".png"),
+         plot = plot, width = width, height = height, dpi = 300, units = "in")
+  cat(sprintf('\n\n![](%s)\n\n', paste0("processed_data/figures/PNG/", name, ".png")))
+  message("Saved: ", name)
+}
+
+save_base_plot <- function(expr, name, width, height) {
+
+  pdf(paste0("processed_data/figures/PDF/", name, ".pdf"),
+      width = width, height = height)
+  eval(expr)
+  dev.off()
+
+  png(paste0("processed_data/figures/PNG/", name, ".png"),
+      width = width, height = height,
+      units = "in", res = 300)
+  eval(expr)
+  dev.off()
+  cat(sprintf('\n\n![](%s)\n\n', paste0("processed_data/figures/PNG/", name, ".png")))
+
+  message("Saved: ", name)
+}
+
+save_plot(p_combined, "Fig5_a", width = 12, height = 7)
+
+save_base_plot(
+  quote({ grid.newpage(); grid.draw(p_nesc_merged$gtable) }),
+  name = "ExtFig5_a", width = 11, height = 9
+)
+save_base_plot(
+  quote({ grid.newpage(); grid.draw(p_asc_merged$gtable) }),
+  name = "ExtFig5_b", width = 11, height = 7
+)
+save_base_plot(
+  quote({ grid.newpage(); grid.draw(p_mo_merged$gtable) }),
+  name = "ExtFig5_c", width = 11, height = 12
+)
+
+save_plot(p_lomo, "ExtFig5_leave_one_modality_out", width = 9, height = 7)
+
+write.csv(combined_df %>% dplyr::select(CellType, Modality, category, group, Genotype,
+                                       age_effect, p.value, p.adj, sig_shape, robust),
+          "processed_data/results/Combined_category_genotype_heatmap_data.csv",
+          row.names = FALSE)
+
+write.csv(combined_long %>% dplyr::select(CellType, Modality, group, category,
+                                         feature, row_label, any_of(cond_levels_all)),
+          "processed_data/results/Combined_feature_heatmap_merged_data.csv",
+          row.names = FALSE)
+
+write.csv(lomo, "processed_data/results/Combined_leave_one_modality_out.csv",
+          row.names = FALSE)
+
+message("All exports complete.")
+```
+
+*Export the feature-mapping tables to Word and Excel files.*
+
+```{r export-mapping-tables}
+
+mapping_list <- list(
+  NESC = nesc_mapping,
+  ASC  = asc_mapping,
+  MO   = mo_mapping
+)
+
+mapping_titles <- c(
+  NESC = "NESC \u2014 Neural Stem Cells",
+  ASC  = "ASC \u2014 Astrocytes",
+  MO   = "MO \u2014 Midbrain Organoids"
+)
+
+mapping_all <- dplyr::bind_rows(lapply(names(mapping_list), function(ct) {
+  dplyr::mutate(mapping_list[[ct]], `Cell Type` = ct, .before = 1)
+}))
+
+if (requireNamespace("officer", quietly = TRUE) &&
+    requireNamespace("flextable", quietly = TRUE)) {
+
+  make_ft <- function(df) {
+    ft <- flextable::flextable(df)
+    ft <- flextable::theme_booktabs(ft)
+    ft <- flextable::bg(ft, bg = "#2F2F2F", part = "header")
+    ft <- flextable::color(ft, color = "white", part = "header")
+    ft <- flextable::bold(ft, part = "header")
+    for (mc in names(macro_bg)) {
+      idx <- which(df[["Macro Category"]] == mc)
+      if (length(idx) > 0) {
+        ft <- flextable::bg(ft, i = idx, j = "Macro Category",
+                            bg = unname(macro_bg[mc]), part = "body")
+        ft <- flextable::color(ft, i = idx, j = "Macro Category",
+                               color = unname(macro_fg[mc]), part = "body")
+        ft <- flextable::bold(ft, i = idx, j = "Macro Category", part = "body")
+      }
+    }
+    ft <- flextable::font(ft, fontname = "Arial", part = "all")
+    ft <- flextable::fontsize(ft, size = 9, part = "all")
+    flextable::autofit(ft)
+  }
+
+  doc <- officer::read_docx()
+  doc <- officer::body_add_par(doc, "Figure 5 \u2014 feature mapping tables",
+                               style = "heading 1")
+  for (ct in names(mapping_list)) {
+    doc <- officer::body_add_par(doc, mapping_titles[[ct]], style = "heading 2")
+    doc <- officer::body_add_par(doc, paste(nrow(mapping_list[[ct]]), "features"),
+                                 style = "Normal")
+    doc <- flextable::body_add_flextable(doc, make_ft(mapping_list[[ct]]))
+    doc <- officer::body_add_par(doc, "", style = "Normal")
+  }
+  print(doc, target = "processed_data/results/Fig5_feature_mapping_tables.docx")
+  message("Saved: Fig5_feature_mapping_tables.docx")
+
+} else {
+  message("officer/flextable not installed - Word file not written. ",
+          "install.packages(c(\"officer\", \"flextable\"))")
+}
+
+if (requireNamespace("openxlsx", quietly = TRUE)) {
+
+  wb  <- openxlsx::createWorkbook()
+  hdr <- openxlsx::createStyle(fgFill = "#2F2F2F", fontColour = "white",
+                               textDecoration = "bold", halign = "left")
+
+  add_mapping_sheet <- function(wb, sheet, df) {
+    openxlsx::addWorksheet(wb, sheet)
+    openxlsx::writeData(wb, sheet, df, headerStyle = hdr)
+    mc_col <- which(names(df) == "Macro Category")
+    for (mc in names(macro_bg)) {
+      idx <- which(df[["Macro Category"]] == mc)
+      if (length(idx) > 0) {
+        st <- openxlsx::createStyle(fgFill      = unname(macro_bg[mc]),
+                                    fontColour  = unname(macro_fg[mc]),
+                                    textDecoration = "bold")
+        openxlsx::addStyle(wb, sheet, st, rows = idx + 1, cols = mc_col,
+                           gridExpand = TRUE, stack = TRUE)
+      }
+    }
+    openxlsx::setColWidths(wb, sheet, cols = seq_along(df), widths = "auto")
+    openxlsx::freezePane(wb, sheet, firstRow = TRUE)
+    openxlsx::addFilter(wb, sheet, rows = 1, cols = seq_along(df))
+  }
+
+  for (ct in names(mapping_list)) add_mapping_sheet(wb, ct, mapping_list[[ct]])
+  add_mapping_sheet(wb, "All", mapping_all)
+
+  openxlsx::saveWorkbook(
+    wb, "processed_data/results/Fig5_feature_mapping_tables.xlsx",
+    overwrite = TRUE)
+  message("Saved: Fig5_feature_mapping_tables.xlsx")
+
+} else {
+  message("openxlsx not installed - Excel file not written. ",
+          "install.packages(\"openxlsx\")")
+}
+```
+

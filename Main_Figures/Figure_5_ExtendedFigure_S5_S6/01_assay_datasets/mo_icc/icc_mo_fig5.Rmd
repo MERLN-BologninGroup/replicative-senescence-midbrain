@@ -1,0 +1,250 @@
+---
+title: "Figure 5 / Extended Figures S5–S6, input dataset — Per-organoid summaries of 53BP1, H2AX, TH and GFAP immunofluorescence readouts in young vs aged midbrain organoids"
+author: "Cora, Virginia (MERLN)"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+
+*Set global chunk options for echo, messages and warnings.*
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+```
+
+
+*Load the required packages.*
+
+```{r load-packages}
+library(tidyverse)
+library(extrafont)
+```
+
+
+*Create the output folder for the summarised datasets.*
+
+```{r create-folder}
+folders <- c("datasets")
+
+for (f in folders) {
+  dir.create("processed_data", showWarnings = FALSE)
+  dir.create(file.path("processed_data", f), showWarnings = FALSE)
+}
+```
+
+
+*Read the 53BP1 and H2AX image-analysis exports and stack them per staining.*
+
+```{r import-data}
+df1 <- read.csv("raw_data/TH_53BP1_GFAP/run3_20241114/11-14-24_08-39-38_out/11-14-24_08-39-38_out/data.csv", header = T, sep = ",", dec = ".")
+df2 <- read.csv("raw_data/TH_53BP1_GFAP/sbrun1_20241014/10-14-24_10-15-44_out/10-14-24_10-15-44_out/data(decrypted).csv", header = T, sep = ",", dec = ".")
+df3 <- read.csv("raw_data/TH_53BP1_GFAP/sbrun2_20241015/10-15-24_10-15-31_out/10-15-24_10-15-31_out/data.csv", header = T, sep = ",", dec = ".")
+
+df4 <- read.csv("raw_data/TH_H2AX_GFAP/01-06-25_10-43-15_out_slides78910/data.csv", header = T, sep = ",", dec = ".")
+df5 <- read.csv("raw_data/TH_H2AX_GFAP/01-07-25_19-45-42_out_slides5and6/data.csv", header = T, sep = ",", dec = ".")
+df6 <- read.csv("raw_data/TH_H2AX_GFAP/01-07-25_12-24-13_out_slides1234/slide1/data.csv", header = T, sep = ",", dec = ".")
+df7 <- read.csv("raw_data/TH_H2AX_GFAP/01-07-25_12-24-13_out_slides1234/slide2/data.csv", header = T, sep = ",", dec = ".")
+df8 <- read.csv("raw_data/TH_H2AX_GFAP/01-07-25_12-24-13_out_slides1234/slide3_4/data.csv", header = T, sep = ",", dec = ".")
+
+data <- bind_rows(df1, df2, df3)
+data1 <- bind_rows(df4, df5, df6, df7, df8)
+
+```
+
+
+*Derive normalised DNA-damage and pyknosis ratios and annotate line, passage and batch.*
+
+```{r annotate-metadata}
+data <- data %>%
+  mutate(v53BP1_Mask_in_GFAPNuc_by_GFAPMask = v53BP1_InGFAP/na_if(GFAPMask, 0),
+  v53BP1_Mask_in_GFAPNuc_by_GFAPSkel = v53BP1_InGFAP/na_if(SkelGFAP, 0),
+  v53BP1_Mask_in_GFAPNuc_by_NucMask = v53BP1_InGFAP/na_if(NucMask, 0),
+  v53BP1_Mask_in_THNuc_by_THMask = v53BP1_InTH/na_if(THMask, 0),
+  v53BP1_Mask_in_THNuc_by_THSkel = v53BP1_InTH/na_if(SkelTH, 0),
+  NucPicnotic_over_NucArea = NucPicnotic / na_if(NucMask, 0)
+  )
+  
+  
+data1 <- data1 %>%
+  dplyr::rename(H2AX_Mask_in_Nuc = v53BP1_Mask_in_Nuc) %>%
+  mutate(H2AX_Mask_in_GFAPNuc_by_GFAPMask = H2AX_InGFAP/na_if(GFAPMask, 0),
+  H2AX_Mask_in_GFAPNuc_by_GFAPSkel = H2AX_InGFAP/na_if(SkelGFAP, 0),
+  H2AX_Mask_in_GFAPNuc_by_NucMask = H2AX_InGFAP/na_if(NucMask, 0),
+  H2AX_Mask_in_THNuc_by_THMask = H2AX_InTH/na_if(THMask, 0),
+  H2AX_Mask_in_THNuc_by_THSkel = H2AX_InTH/na_if(SkelTH, 0),
+  NucPicnotic_over_NucArea = NucPicnotic / na_if(NucMask, 0)
+ )
+
+annotate_metadata <- function(df) {
+  df %>%
+    mutate(
+      Line = case_when(
+        str_detect(AreaName, "A13") ~ "A13",
+        str_detect(AreaName, "338") ~ "338",
+        str_detect(AreaName, "GC") ~ "GC",
+        str_detect(AreaName, "MUT") ~ "MUT"
+      ),
+      Treatment = case_when(
+        str_detect(AreaName, "Y") ~ "YOUNG",
+        str_detect(AreaName, "O") ~ "AGED"
+      ),
+      Batch = case_when(
+        str_detect(AreaName, "B1") ~ "B1",
+        str_detect(AreaName, "B2") ~ "B2",
+        str_detect(AreaName, "B3") ~ "B3"
+      ),
+      Sample_Type_split = case_when(
+        str_detect(AreaName, "A13") ~ "HT",
+        str_detect(AreaName, "338") ~ "PD",
+        str_detect(AreaName, "GC") ~ "T4 GC",
+        str_detect(AreaName, "MUT") ~ "T4 MUT"
+      ),
+      Sample_Type = case_when(
+        str_detect(AreaName, "A13") ~ "HT",
+        str_detect(AreaName, "338") ~ "PD",
+        str_detect(AreaName, "GC") ~ "HT",
+        str_detect(AreaName, "MUT") ~ "PD"
+      ),
+      Condition = paste(Sample_Type, Treatment),
+      Condition_split = paste(Sample_Type_split, Treatment),
+      Condition_split_new = case_when(
+        Condition_split == "T4 MUT YOUNG" ~ "PD YOUNG",
+        Condition_split == "T4 MUT AGED" ~ "PD AGED",
+        Condition_split == "T4 GC YOUNG" ~ "GC YOUNG",
+        Condition_split == "T4 GC AGED" ~ "GC AGED",
+        TRUE ~ Condition_split
+      ),
+      Dataset = "02"
+    )
+}
+
+data <- annotate_metadata(data)
+data1 <- annotate_metadata(data1)
+
+set_factor_levels <- function(df) {
+  df %>%
+    mutate(
+      Condition = factor(Condition, levels = c("HT YOUNG", "HT AGED", "PD YOUNG", "PD AGED")),
+      Condition_split = factor(Condition_split, levels = c("HT YOUNG", "HT AGED", "T4 GC YOUNG", "T4 GC AGED", "T4 MUT YOUNG", "T4 MUT AGED", "PD YOUNG", "PD AGED")),
+      Sample_Type = factor(Sample_Type, levels = c("HT", "PD")),
+      Sample_Type_split = factor(Sample_Type_split, levels = c("HT", "T4 GC", "T4 MUT", "PD")),
+      Treatment = factor(Treatment, levels = c("YOUNG", "AGED")),
+      Condition_split_new = factor(Condition_split_new, levels = c(
+      "HT YOUNG", "HT AGED", "GC YOUNG", "GC AGED", "PD YOUNG", "PD AGED"
+     ))
+  )  
+}
+
+data <- set_factor_levels(data)
+data1 <- set_factor_levels(data1)
+
+```
+
+
+*Summarise every readout per organoid and save one table per staining.*
+
+```{r summarize-datasets}
+  safe_mean <- function(x) {
+    x <- x[is.finite(x)]
+    if (length(x) == 0L) return(NA_real_)
+    p <- x[x > 0]
+    if (length(p)) exp(mean(log(p))) else 0
+  }
+  
+summarize_data <- function(df, marker_prefix) {
+  df %>%
+    group_by(Condition_split, Batch) %>%
+    summarise(
+      NucMask_mean = safe_mean(NucMask),
+      NucMaskAlive_mean = safe_mean(NucMaskAlive),
+      NucPicnotic_mean = safe_mean(NucPicnotic),
+      NucPicnotic_over_NucArea_mean = safe_mean(NucPicnotic_over_NucArea),
+      GFAPMask_mean = safe_mean(GFAPMask),
+      THMask_mean = safe_mean(THMask),
+      GFAPMaskByNuc_mean = safe_mean(GFAPMaskByNuc),
+      THMaskByNuc_mean = safe_mean(THMaskByNuc),
+      SkelTH_mean = safe_mean(SkelTH),
+      NodeTH_mean = safe_mean(NodesTH),
+      LinksTH_mean = safe_mean(LinksTH),
+      THFragmentation_mean = safe_mean(THFragmentation),
+      NodesNormTH_mean = safe_mean(NodesNormTH),
+      LinksNormTH_mean = safe_mean(LinksNormTH),
+      SkelGFAP_mean = safe_mean(SkelGFAP),
+      NodesGFAP_mean = safe_mean(NodesGFAP),
+      LinksGFAP_mean = safe_mean(LinksGFAP),
+      NodesNormGFAP_mean = safe_mean(NodesNormGFAP),
+      LinksNormGFAP_mean = safe_mean(LinksNormGFAP),
+      !!paste0(marker_prefix, "Mask_mean") := safe_mean(.data[[paste0(marker_prefix, "Mask")]]),
+      !!paste0(marker_prefix, "MaskByNuc_mean") := safe_mean(.data[[paste0(marker_prefix, "MaskByNuc")]]),
+      !!paste0(marker_prefix, "_InGFAP_mean") := safe_mean(.data[[paste0(marker_prefix, "_InGFAP")]]),
+      !!paste0(marker_prefix, "_InTH_mean") := safe_mean(.data[[paste0(marker_prefix, "_InTH")]]),
+      !!paste0(marker_prefix, "_Mask_in_Nuc_mean") := safe_mean(.data[[paste0(marker_prefix, "_Mask_in_Nuc")]]),
+      !!paste0(marker_prefix, "_Mask_in_GFAPNuc_by_GFAPMask_mean") := safe_mean(.data[[paste0(marker_prefix, "_Mask_in_GFAPNuc_by_GFAPMask")]]),
+      !!paste0(marker_prefix, "_Mask_in_GFAPNuc_by_GFAPSkel_mean") := safe_mean(.data[[paste0(marker_prefix, "_Mask_in_GFAPNuc_by_GFAPSkel")]]),
+      !!paste0(marker_prefix, "_Mask_in_THNuc_by_THMask_mean") := safe_mean(.data[[paste0(marker_prefix, "_Mask_in_THNuc_by_THMask")]]),
+      !!paste0(marker_prefix, "_Mask_in_THNuc_by_THSkel_mean") := safe_mean(.data[[paste0(marker_prefix, "_Mask_in_THNuc_by_THSkel")]]),
+      !!paste0(marker_prefix, "_Mask_in_GFAPNuc_by_NucMask_mean") := safe_mean(.data[[paste0(marker_prefix, "_Mask_in_GFAPNuc_by_NucMask")]]),
+      Condition = dplyr::first(Condition),
+      Sample_Type = dplyr::first(Sample_Type),
+      Sample_Type_split = dplyr::first(Sample_Type_split),
+      Treatment = dplyr::first(Treatment),
+      Line = dplyr::first(Line),
+      Dataset = dplyr::first(Dataset)
+      )
+}
+
+data_group <- summarize_data(data, "v53BP1")
+data_group1 <- summarize_data(data1, "H2AX")
+
+write.csv(data_group, "processed_data/datasets/53bp1_finalfig.csv")
+write.csv(data_group1, "processed_data/datasets/h2ax_finalfig.csv")
+```
+
+
+*Merge the two staining rounds and summarise shared morphology readouts per organoid.*
+
+```{r merge-datasets}
+data_sub <- data %>% dplyr::select(-contains("53BP1")) %>% mutate(Staining_round = "01")
+data1_sub <- data1 %>% dplyr::select(-contains("H2AX")) %>% mutate(Staining_round = "02")
+data_sub_merge <- bind_rows(data_sub, data1_sub)
+
+datasets <- data_sub_merge %>%
+    group_by(Condition_split, Batch) %>%
+    summarise(
+      NucMask_mean = safe_mean(NucMask),
+      NucMaskAlive_mean = safe_mean(NucMaskAlive),
+      NucPicnotic_mean = safe_mean(NucPicnotic),
+      NucPicnotic_over_NucArea_mean = safe_mean(NucPicnotic_over_NucArea),
+      GFAPMask_mean = safe_mean(GFAPMask),
+      THMask_mean = safe_mean(THMask),
+      GFAPMaskByNuc_mean = safe_mean(GFAPMaskByNuc),
+      THMaskByNuc_mean = safe_mean(THMaskByNuc),
+      SkelTH_mean = safe_mean(SkelTH),
+      NodeTH_mean = safe_mean(NodesTH),
+      LinksTH_mean = safe_mean(LinksTH),
+      THFragmentation_mean = safe_mean(THFragmentation),
+      NodesNormTH_mean = safe_mean(NodesNormTH),
+      LinksNormTH_mean = safe_mean(LinksNormTH),
+      SkelGFAP_mean = safe_mean(SkelGFAP),
+      NodesGFAP_mean = safe_mean(NodesGFAP),
+      LinksGFAP_mean = safe_mean(LinksGFAP),
+      NodesNormGFAP_mean = safe_mean(NodesNormGFAP),
+      LinksNormGFAP_mean = safe_mean(LinksNormGFAP),
+      Condition = dplyr::first(Condition),
+      Sample_Type = dplyr::first(Sample_Type),
+      Sample_Type_split = dplyr::first(Sample_Type_split),
+      Treatment = dplyr::first(Treatment),
+      Line = dplyr::first(Line),
+      Dataset = dplyr::first(Dataset)
+      )
+
+write.csv(datasets, "processed_data/datasets/merge_finalfig.csv")
+```
+
+
+*Print the R session information for reproducibility.*
+
+```{r}
+sessionInfo()
+```
+

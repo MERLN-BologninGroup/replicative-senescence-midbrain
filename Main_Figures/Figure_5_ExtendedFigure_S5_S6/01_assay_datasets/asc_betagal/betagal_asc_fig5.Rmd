@@ -1,0 +1,152 @@
+---
+title: "Figure 5 / Extended Figures S5–S6, input dataset — Field-level SA-β-galactosidase table in young vs aged 2D astrocytes"
+author: "Cora, Virginia (MERLN)"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+
+*Set global knitr chunk options.*
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+```
+
+
+*Load the packages for data import and wrangling.*
+
+```{r load-packages}
+library(tidyverse)
+library(extrafont)
+```
+
+
+*Create the output folder for the exported dataset.*
+
+```{r create-folder}
+folders <- c("datasets")
+
+for (f in folders) {
+  dir.create("processed_data", showWarnings = FALSE)
+  dir.create(file.path("processed_data", f), showWarnings = FALSE)
+}
+```
+
+
+*Read the young and aged SA-β-gal field-level tables.*
+
+```{r import-data}
+data_y <- read.csv("raw_data/Young_Out20231228/Fields.csv", header = T, sep = ",", dec = ".") %>% mutate(Treatment = "YOUNG")
+data_o <- read.csv("raw_data/Old_Out20240213/Fields.csv", header = T, sep = ",", dec = ".") %>% mutate(Treatment = "AGED")
+```
+
+
+*Annotate plate, line, genotype, treatment, replicate, batch and field from labels.*
+
+```{r clean-data}
+
+tidy_plate_data <- function(data) {
+  data %>%
+    mutate(
+      Plate = case_when(
+        str_detect(Label, "Plate1") ~ "Plate1",
+        str_detect(Label, "Plate2") ~ "Plate2"
+      ),
+      
+      Line = case_when(
+        str_detect(Label, "WT") ~ "A13",
+        str_detect(Label, "LRRK2") ~ "338"
+      ),
+      
+      Sample_Type = case_when(
+        str_detect(Label, "WT") ~ "HT",
+        str_detect(Label, "LRRK2") ~ "PD"
+      ),
+      
+      Drug_Treatment = case_when(
+        str_detect(Label, "CTRL") ~ "CTRL",
+        str_detect(Label, "DMSO") ~ "DMSO",
+        TRUE ~ "EMO_PALM"
+      ),
+      
+      Replicate = case_when(
+        str_detect(Label, "_1_") ~ "R1",
+        str_detect(Label, "_2_") ~ "R2",
+        str_detect(Label, "_3_") ~ "R3"
+      ),
+      
+      Batch = case_when(
+        str_detect(Label, "D1") ~ "B1",
+        str_detect(Label, "D2") ~ "B2",
+        str_detect(Label, "D3") ~ "B3"
+      ),
+      
+      Field = case_when(
+        str_detect(Label, "1bf") ~ "F1",
+        str_detect(Label, "2bf") ~ "F2",
+        str_detect(Label, "3bf") ~ "F3",
+        TRUE ~ "F4"
+      ),
+      
+      Condition = paste(Sample_Type, Treatment),
+    )
+}
+data_y_tidy <- tidy_plate_data(data_y)
+data_o_tidy <- tidy_plate_data(data_o)
+
+data <- bind_rows(data_y_tidy, data_o_tidy) %>%
+  mutate(Sample_Treatment = paste(Sample_Type, Treatment, sep = " "))
+
+```
+
+
+*Keep untreated (CTRL) wells and normalise SA-β-gal readouts to nuclei count.*
+
+```{r filtering-data}
+data <- data %>%
+  filter(Drug_Treatment == "CTRL") %>%
+    mutate(
+      Dataset = "betagal",
+      BetaGalCount_norm = BetaGalCount / NucCount,
+      betaGalMeanInField_norm = betaGalMeanInField / NucCount,
+      betaGalAreaTotal_norm = betaGalAreaTotal / NucCount,
+      NucAreaTotal_norm = NucAreaTotal / NucCount
+    )
+```
+
+
+*Average readouts per field and export the Figure 5 input table.*
+
+```{r aggregate-data}
+data_merge_batch <- data %>%
+  group_by(Treatment, Plate, Sample_Type, Replicate, Batch, Field) %>%
+  summarise(
+    Sample_Type         = dplyr::first(Sample_Type),
+    Condition           = dplyr::first(Condition),
+    Line                = dplyr::first(Line),
+    Treatment           = dplyr::first(Treatment),
+    Batch               = dplyr::first(Batch),
+    Dataset             = dplyr::first(Dataset),
+    NucCount_mean = mean(NucCount),
+    NucAreaTotal_mean = mean(NucAreaTotal),
+    BetaGalCount_mean = mean(BetaGalCount),
+    betaGalAreaTotal_mean = mean(betaGalAreaTotal),
+    betaGalMeanInROI_mean = mean(betaGalMeanInROI),
+    betaGalMeanInField_mean = mean(betaGalMeanInField),
+    betaGalMeanInField_norm_mean = mean(betaGalMeanInField_norm),
+    NucAreaTotal_norm_mean = mean(NucAreaTotal_norm),
+    betaGalAreaTotal_norm_mean = mean(betaGalAreaTotal_norm),
+    BetaGalCount_norm_mean = mean(BetaGalCount_norm),
+    .groups = "drop"
+  )
+
+write.csv(data_merge_batch, "processed_data/datasets/betagal_finalfig.csv")
+```
+
+
+*Record the R session and package versions.*
+
+```{r session-info}
+sessionInfo()
+```
+

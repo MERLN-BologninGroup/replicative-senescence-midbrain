@@ -1,0 +1,568 @@
+---
+title: "Figure 5 / Extended Figures S5–S6, input dataset — Field-level TOM20 mitochondrial morphometry table in young vs aged 2D astrocytes"
+author: "Cora, Virginia (MERLN)"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+
+*Load the packages for data import and wrangling.*
+
+```{r load packages}
+library(tidyverse)
+library(extrafont)
+library(readxl)
+```
+
+*Create the output folder for the exported dataset.*
+
+```{r create-folder}
+parent <- "processed_data"
+
+folders <- c("datasets")
+
+dir.create(parent, showWarnings = FALSE)
+
+for (f in folders) {
+  dir.create(file.path(parent, f), 
+             showWarnings = FALSE, 
+             recursive = TRUE)
+}
+```
+
+
+## TOM20
+
+*Read young TOM20 image-analysis plates and join them to plate-layout metadata.*
+
+```{r generate TOM20 YOUNG annotated table}
+metadata_first  <- "raw_data/Layouts/YOUNG/plates_combined_FirstYOUNG_D1.xlsx"
+metadata_second <- "raw_data/Layouts/YOUNG/plates_combined_FirstYOUNG_D2.xlsx"
+metadata_third <- "raw_data/Layouts/YOUNG/plates_combined_FirstYOUNG_D3.xlsx"
+metadata_forth <- "raw_data/Layouts/YOUNG/plates_combined_LastYOUNG.xlsx"
+
+root_dir <- "raw_data/YOUNG"
+
+map_first <- tibble::tribble(
+  ~plate, ~combo, ~folder,
+  "Plate 1", "TOM20", "Analysis_20231015_180719",
+  "Plate 2", "TOM20", "Analysis_20231015_200056"
+) %>%
+  mutate(metadata_xlsx = metadata_first,
+         dataset = "FirstYOUNG")
+
+map_second <- tibble::tribble(
+  ~plate, ~combo, ~folder,
+  "Plate 1", "TOM20", "Analysis_20231015_220133",
+  "Plate 1.1", "TOM20", "Analysis_20231016_001730",
+  "Plate 2", "TOM20", "Analysis_20231016_093204"
+) %>%
+  mutate(metadata_xlsx = metadata_second,
+         dataset = "FirstYOUNG")
+
+map_third <- tibble::tribble(
+  ~plate, ~combo, ~folder,
+  "Plate 1", "TOM20", "Analysis_20231016_102222",
+  "Plate 1.1", "TOM20", "Analysis_20231016_111816",
+  "Plate 2", "TOM20", "Analysis_20231016_115955"
+) %>%
+  mutate(metadata_xlsx = metadata_third,
+         dataset = "FirstYOUNG")
+
+map_forth <- tibble::tribble(
+  ~plate, ~combo, ~folder,
+  "Plate 1", "TOM20", "Analysis_20231117_045519",
+  "Plate 2", "TOM20", "Analysis_20231117_094437",
+  "Plate 3", "TOM20", "Analysis_20231116_234434"
+) %>%
+  mutate(metadata_xlsx = metadata_forth,
+         dataset = "LastYOUNG")
+
+map_all <- bind_rows(map_first, map_second, map_third, map_forth)
+normalize_well <- function(x) {
+  x <- as.character(x)
+  x <- str_trim(x)
+  x <- str_replace_all(x, "\\s+", "")
+  x <- str_to_upper(x)
+  x <- str_replace(x, "^([A-H])(\\d)$", "\\10\\2")
+  x
+}
+read_datafield_auto <- function(path) {
+  if (!file.exists(path)) stop("Missing file: ", path)
+  lines <- readLines(path, n = 10, warn = FALSE)
+  lines <- lines[nzchar(lines)]
+  if (length(lines) == 0) stop("File is empty: ", path)
+  probe <- lines[which.max(nchar(lines))]
+  counts <- c(
+    comma     = str_count(probe, ","),
+    semicolon = str_count(probe, ";"),
+    tab       = str_count(probe, "\t")
+  )
+  if (max(counts) == 0) {
+    return(readr::read_table2(
+      path,
+      col_types = readr::cols(.default = readr::col_character()),
+      show_col_types = FALSE,
+      progress = FALSE
+    ))
+  }
+  delim <- names(which.max(counts))
+  delim_char <- c(comma = ",", semicolon = ";", tab = "\t")[[delim]]
+  readr::read_delim(
+    path,
+    delim = delim_char,
+    col_types = readr::cols(.default = readr::col_character()),
+    show_col_types = FALSE,
+    progress = FALSE
+  )
+}
+read_plate_map <- function(xlsx, sheet, skip = 0) {
+  wide <- read_excel(xlsx, sheet = sheet, skip = skip, col_names = TRUE)
+  first_col <- names(wide)[1]
+  wide <- wide %>%
+    dplyr::rename(Row = all_of(first_col)) %>%
+    mutate(Row = str_to_upper(as.character(Row)))
+  wide %>%
+    pivot_longer(cols = -Row, names_to = "Col", values_to = "meta_code") %>%
+    mutate(
+      Col = str_replace_all(Col, "^X", ""),
+      Col = str_replace_all(Col, "[^0-9]", ""),
+      Col = str_pad(Col, 2, pad = "0"),
+      Well = normalize_well(paste0(Row, Col)),
+      meta_code = str_trim(as.character(meta_code)),
+      meta_code = na_if(meta_code, "")
+    ) %>%
+    dplyr::select(Well, meta_code)
+}
+parse_meta_after_join <- function(df, col = "meta_code") {
+  df %>%
+    mutate(
+      !!col := str_trim(as.character(.data[[col]])),
+      !!col := na_if(.data[[col]], "")
+    ) %>%
+    separate(
+      col = all_of(col),
+      into = c("Batch", "Sample_Type", "Sensor", "Treatment", "Drug"),
+      sep = "_",
+      remove = FALSE,
+      fill = "right"
+    )
+}
+read_one_joined <- function(plate, combo, folder, metadata_xlsx, dataset,
+                            root_dir,
+                            data_filename = "data.csv",
+                            meta_skip = 0) {
+  file_path <- file.path(root_dir, folder, data_filename)
+  dat <- read_datafield_auto(file_path) %>%
+    mutate(
+      Well = normalize_well(.data$Well),
+      plate = plate,
+      combo = combo,
+      folder = folder,
+      dataset = dataset
+    )
+  plate_map <- read_plate_map(metadata_xlsx, sheet = plate, skip = meta_skip)
+  out <- dat %>%
+    left_join(plate_map, by = "Well") %>%
+    parse_meta_after_join(col = "meta_code")
+  n_missing <- sum(is.na(out$meta_code))
+  if (n_missing > 0) {
+    message(sprintf("[%s | %s] %d rows have no metadata match (meta_code NA).",
+                    plate, folder, n_missing))
+  }
+  out
+}
+all_joined <- purrr::pmap_dfr(
+  map_all,
+  read_one_joined,
+  root_dir = root_dir,
+  meta_skip = 0
+)
+
+num_cols <- c(
+  "NucVol",
+  "MitoArea",
+  "MinMitoVol",
+  "MaxMitoVol",
+  "MeanMitoVol",
+  "StdMitoVol",
+  "MedMitoVol",
+  "MadMitoVol",
+  "TotMitoVolume",
+  "CountMito",
+  "MitoSkelPixels",
+  "MitoPerimPixels",
+  "MitoBodyPixels",
+  "MitoBodyCount",
+  "MitoShapeBySurface",
+  "MitoBodycountByMitocount",
+  "TotalNodeCount",
+  "TotalLinkCount",
+  "NodesPerMitoMean",
+  "LinksPerMitoMean",
+  "AverageNodeDegree",
+  "MedianNodeDegree",
+  "StdNodeDegree",
+  "MadNodeDegree"
+)
+
+all_joined_young <- all_joined %>%
+  mutate(across(any_of(num_cols), readr::parse_double))
+```
+
+
+*Read aged TOM20 image-analysis plates and join them to plate-layout metadata.*
+
+```{r generate TOM20 OLD annotated table}
+metadata_first  <- "raw_data/Layouts/OLD/plates_combined_FirstOLD_D1.xlsx"
+metadata_second <- "raw_data/Layouts/OLD/plates_combined_FirstOLD_D2.xlsx"
+metadata_third <- "raw_data/Layouts/OLD/plates_combined_FirstOLD_D3.xlsx"
+metadata_forth <- "raw_data/Layouts/OLD/plates_combined_LastOLD.xlsx"
+
+root_dir <- "raw_data/OLD"
+
+map_first <- tibble::tribble(
+  ~plate, ~combo, ~folder,
+  "Plate 4", "TOM20", "Analysis_20231014_190542",
+  "Plate 2", "TOM20", "Analysis_20231014_141822",
+  "Plate 2.1", "TOM20", "Analysis_20231014_155806"
+) %>%
+  mutate(metadata_xlsx = metadata_first,
+         dataset = "FirstOLD")
+
+map_second <- tibble::tribble(
+  ~plate, ~combo, ~folder,
+  "Plate 4", "TOM20", "Analysis_20231015_005652",
+  "Plate 4.1", "TOM20", "Analysis_20231015_021152",
+  "Plate 2", "TOM20", "Analysis_20231014_204429",
+  "Plate 2.1", "TOM20", "Analysis_20231014_230855"
+) %>%
+  mutate(metadata_xlsx = metadata_second,
+         dataset = "FirstOLD")
+
+map_third <- tibble::tribble(
+  ~plate, ~combo, ~folder,
+  "Plate 2", "TOM20", "Analysis_20231015_034130",
+  "Plate 2.1", "TOM20", "Analysis_20231015_075413",
+  "Plate 4", "TOM20", "Analysis_20231015_093144",
+  "Plate 4.1", "TOM20", "Analysis_20231015_114732"
+) %>%
+  mutate(metadata_xlsx = metadata_third,
+         dataset = "FirstOLD")
+
+map_forth <- tibble::tribble(
+  ~plate, ~combo, ~folder,
+  "Plate 1", "TOM20", "Analysis_20231117_221709",
+  "Plate 2", "TOM20", "Analysis_20231118_082102",
+  "Plate 3", "TOM20", "Analysis_20231117_125231"
+) %>%
+  mutate(metadata_xlsx = metadata_forth,
+         dataset = "LastOLD")
+
+map_all <- bind_rows(map_first, map_second, map_third, map_forth)
+
+normalize_well <- function(x) {
+  x <- as.character(x)
+  x <- str_trim(x)
+  x <- str_replace_all(x, "\\s+", "")
+  x <- str_to_upper(x)
+  x <- str_replace(x, "^([A-H])(\\d)$", "\\10\\2")
+  x
+}
+
+read_datafield_auto <- function(path) {
+  if (!file.exists(path)) stop("Missing file: ", path)
+
+  lines <- readLines(path, n = 10, warn = FALSE)
+  lines <- lines[nzchar(lines)]
+  if (length(lines) == 0) stop("File is empty: ", path)
+
+  probe <- lines[which.max(nchar(lines))]
+  counts <- c(
+    comma     = str_count(probe, ","),
+    semicolon = str_count(probe, ";"),
+    tab       = str_count(probe, "\t")
+  )
+
+  if (max(counts) == 0) {
+    return(readr::read_table2(
+      path,
+      col_types = readr::cols(.default = readr::col_character()),
+      show_col_types = FALSE,
+      progress = FALSE
+    ))
+  }
+
+  delim <- names(which.max(counts))
+  delim_char <- c(comma = ",", semicolon = ";", tab = "\t")[[delim]]
+
+  readr::read_delim(
+    path,
+    delim = delim_char,
+    col_types = readr::cols(.default = readr::col_character()),
+    show_col_types = FALSE,
+    progress = FALSE
+  )
+}
+
+read_plate_map <- function(xlsx, sheet, skip = 0) {
+  wide <- read_excel(xlsx, sheet = sheet, skip = skip, col_names = TRUE)
+
+  first_col <- names(wide)[1]
+  wide <- wide %>%
+    dplyr::rename(Row = all_of(first_col)) %>%
+    mutate(Row = str_to_upper(as.character(Row)))
+
+  wide %>%
+    pivot_longer(cols = -Row, names_to = "Col", values_to = "meta_code") %>%
+    mutate(
+      Col = str_replace_all(Col, "^X", ""),
+      Col = str_replace_all(Col, "[^0-9]", ""),
+      Col = str_pad(Col, 2, pad = "0"),
+      Well = normalize_well(paste0(Row, Col)),
+      meta_code = str_trim(as.character(meta_code)),
+      meta_code = na_if(meta_code, "")
+    ) %>%
+    dplyr::select(Well, meta_code)
+}
+
+parse_meta_after_join <- function(df, col = "meta_code") {
+  df %>%
+    mutate(
+      !!col := str_trim(as.character(.data[[col]])),
+      !!col := na_if(.data[[col]], "")
+    ) %>%
+    separate(
+      col = all_of(col),
+      into = c("Batch", "Sample_Type", "Sensor", "Treatment", "Drug"),
+      sep = "_",
+      remove = FALSE,
+      fill = "right"
+    )
+}
+
+read_one_joined <- function(plate, combo, folder, metadata_xlsx, dataset,
+                            root_dir,
+                            data_filename = "data.csv",
+                            meta_skip = 0) {
+
+  folder_path <- file.path(root_dir, folder)
+  file_path <- file.path(folder_path, data_filename)
+
+  dat <- read_datafield_auto(file_path) %>%
+    dplyr::mutate(
+      Well = normalize_well(.data$Well),
+      plate = plate,
+      combo = combo,
+      folder = folder,
+      dataset = dataset
+    )
+
+  plate_map <- read_plate_map(metadata_xlsx, sheet = plate, skip = meta_skip)
+
+  out <- dat %>%
+    dplyr::left_join(plate_map, by = "Well") %>%
+    parse_meta_after_join(col = "meta_code")
+
+  n_missing <- sum(is.na(out$meta_code))
+  if (n_missing > 0) {
+    message(sprintf("[%s | %s | %s] %d rows have no metadata match (meta_code NA).",
+                    dataset, plate, folder, n_missing))
+  }
+
+  out
+}
+
+all_joined <- purrr::pmap_dfr(
+  map_all,
+  read_one_joined,
+  root_dir = root_dir,
+  meta_skip = 0
+)
+
+num_cols <- c(
+  "NucVol",
+  "MitoArea",
+  "MinMitoVol",
+  "MaxMitoVol",
+  "MeanMitoVol",
+  "StdMitoVol",
+  "MedMitoVol",
+  "MadMitoVol",
+  "TotMitoVolume",
+  "CountMito",
+  "MitoSkelPixels",
+  "MitoPerimPixels",
+  "MitoBodyPixels",
+  "MitoBodyCount",
+  "MitoShapeBySurface",
+  "MitoBodycountByMitocount",
+  "TotalNodeCount",
+  "TotalLinkCount",
+  "NodesPerMitoMean",
+  "LinksPerMitoMean",
+  "AverageNodeDegree",
+  "MedianNodeDegree",
+  "StdNodeDegree",
+  "MadNodeDegree"
+)
+
+all_joined_old <- all_joined %>%
+  mutate(across(any_of(num_cols), readr::parse_double))
+```
+
+
+*Merge young and aged data and keep untreated wells of the MITO plates.*
+
+```{r merge and filter the data}
+all_combined <- dplyr::bind_rows(
+  all_joined_young,
+  all_joined_old
+)
+
+all_combined <- all_combined %>%
+  dplyr::filter(!is.na(meta_code))
+
+all_filtered <- all_combined %>%
+  dplyr::filter(
+    Drug == "CTRL",
+    Sensor == "MITO"
+  )
+
+nrow(all_combined)
+nrow(all_filtered)
+
+unique(all_filtered$Drug)
+unique(all_filtered$Sensor)
+
+table(all_filtered$dataset, all_filtered$Batch)
+```
+
+
+*Recode genotypes, build conditions and set factor levels.*
+
+```{r annotate metadata}
+annotate_metadata <- function(df) {
+  df %>%
+    mutate(
+      Sample_Type = case_when(
+        str_detect(Sample_Type, "WT") ~ "HT",
+        str_detect(Sample_Type, "LRRK2") ~ "PD"
+      ),
+      Condition = paste(Sample_Type, Treatment)
+    )
+}
+
+all_filtered <- annotate_metadata(all_filtered)
+
+set_factor_levels <- function(df) {
+  df %>%
+    mutate(
+      Condition = factor(Condition, levels = c("HT YOUNG", "HT AGED", "PD YOUNG", "PD AGED")),
+      Sample_Type = factor(Sample_Type, levels = c("HT", "PD")),
+      Treatment = factor(Treatment, levels = c("YOUNG", "AGED"))
+     )
+}
+
+all_filtered <- set_factor_levels(all_filtered)
+
+```
+
+
+*Sum TOM20 readouts per field, normalise to nuclear volume and export.*
+
+```{r generate per well and per area df}
+params <- c(
+  "NucVol",
+  "MitoArea",
+  "MinMitoVol",
+  "MaxMitoVol",
+  "MeanMitoVol",
+  "StdMitoVol",
+  "MedMitoVol",
+  "MadMitoVol",
+  "TotMitoVolume",
+  "CountMito",
+  "MitoSkelPixels",
+  "MitoPerimPixels",
+  "MitoBodyPixels",
+  "MitoBodyCount",
+  "MitoShapeBySurface",
+  "MitoBodycountByMitocount",
+  "TotalNodeCount",
+  "TotalLinkCount",
+  "NodesPerMitoMean",
+  "LinksPerMitoMean",
+  "AverageNodeDegree",
+  "MedianNodeDegree",
+  "StdNodeDegree",
+  "MadNodeDegree"
+)
+
+no_norm_params <- c(
+  "MinMitoVol",
+  "MaxMitoVol",
+  "MeanMitoVol",
+  "StdMitoVol",
+  "MedMitoVol",
+  "MadMitoVol",
+  "MitoShapeBySurface",
+  "MitoBodycountByMitocount",
+  "NodesPerMitoMean",
+  "LinksPerMitoMean",
+  "AverageNodeDegree",
+  "MedianNodeDegree",
+  "StdNodeDegree",
+  "MadNodeDegree"
+)
+
+denom <- "NucVol"
+
+norm_params <- base::setdiff(params, no_norm_params)
+
+data_merge_batch <- all_filtered %>%
+  group_by(Barcode, Condition, Batch, Well, Field) %>%
+  summarise(
+    Sample_Type = dplyr::first(Sample_Type),
+    Condition   = dplyr::first(Condition),
+    Treatment   = dplyr::first(Treatment),
+    Batch       = dplyr::first(Batch),
+    Dataset     = dplyr::first(dataset),
+    
+    across(all_of(norm_params), ~ sum(.x, na.rm = TRUE), .names = "{.col}_sum"),
+
+    across(all_of(no_norm_params), ~ mean(.x, na.rm = TRUE), .names = "{.col}_mean"),
+
+    MitoArea_mean = mean(MitoArea, na.rm = TRUE),
+
+    .groups = "drop"
+  ) %>%
+  mutate(
+    across(
+      all_of(paste0(base::setdiff(norm_params, denom), "_sum")),
+      ~ .x / .data[[paste0(denom, "_sum")]],
+      .names = "{sub('_sum$', '', .col)}_per_nucleus"
+    )
+  ) %>%
+  mutate(
+    TotalNodeCount_per_skel =
+      if_else(MitoSkelPixels_sum > 0,
+              TotalNodeCount_sum / MitoSkelPixels_sum,
+              NA_real_),
+
+    TotalLinkCount_per_skel =
+      if_else(MitoSkelPixels_sum > 0,
+              TotalLinkCount_sum / MitoSkelPixels_sum,
+              NA_real_)
+  )
+
+write.csv(data_merge_batch, "processed_data/datasets/TOM20_finalfig.csv")
+```
+
+
+*Record the R session and package versions.*
+
+```{r}
+sessionInfo()
+```
+

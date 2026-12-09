@@ -1,85 +1,85 @@
 ###############################################################################
-# Images
+# Whitelist .gitignore
+#
+# Only code is tracked: R/, Main_Figures/, Extended_Figures/ and, inside them,
+# .Rmd / .R / .html (knitted reports) and README.md.
+#
+# Everything else is ignored, including every raw_data/ and processed_data/
+# tree. Data, figures and tables are deposited separately (Dataverse); see
+# "Data availability" in README.md.
 ###############################################################################
-*.png
-*.nd2
-*.ai
-*.jpg
-*.jpeg
-*.tif
-*.tiff
-*.gif
-*.bmp
-*.svg
-*.eps
-*.pdf
+
+# 1. Ignore everything at the repository root ...
+/*
+
+# 2. ... except these
+!/.gitignore
+!/.gitattributes
+!/LICENSE
+!/README.md
+!/R/
+!/Main_Figures/
+!/Extended_Figures/
 
 ###############################################################################
-# Data files
+# R/ : shared code
 ###############################################################################
-*.csv
-*.tsv
-*.xlsx
-*.xls
-*.ods
-*.txt
-
-*.Rhistory
-*.Ruserdata
-
-*.h5
-*.h5ad
-*.loom
-
-*.fcs
-
-*.fastq
-*.fastq.gz
-*.fq
-*.fq.gz
-*.bam
-*.sam
-*.cram
+R/**
+!R/*.R
+!R/session_info.txt
 
 ###############################################################################
-# Output folders
+# Main_Figures/ and Extended_Figures/ : panel scripts and knitted reports
+#
+# "X/**" ignores everything; "!X/**/" lets git walk into subfolders;
+# the raw_data/ and processed_data/ rules then prune the data trees
+# (nothing inside an excluded folder can be re-included);
+# the final negations keep the code files everywhere else.
 ###############################################################################
-results/
-output/
-figures/
-plots/
+Main_Figures/**
+!Main_Figures/**/
+Main_Figures/**/raw_data/
+Main_Figures/**/processed_data/
+!Main_Figures/**/*.Rmd
+!Main_Figures/**/*.R
+!Main_Figures/**/*.html
+!Main_Figures/**/README.md
+
+Extended_Figures/**
+!Extended_Figures/**/
+Extended_Figures/**/raw_data/
+Extended_Figures/**/processed_data/
+!Extended_Figures/**/*.Rmd
+!Extended_Figures/**/*.R
+!Extended_Figures/**/*.html
+!Extended_Figures/**/README.md
 
 ###############################################################################
-# Python
+# Withdrawn panel and parked outputs: never tracked, whatever they contain
 ###############################################################################
-__pycache__/
-*.py[cod]
-.ipynb_checkpoints/
-.venv/
-venv/
-env/
+Main_Figures/Figure_2/H2AX_removed/
+**/_superseded*/
+**/_backup*/
+**/_removed*/
 
 ###############################################################################
-# R
-###############################################################################
-.Rproj.user/
-
-###############################################################################
-# Quarto / R Markdown
+# Never, anywhere
 ###############################################################################
 *_cache/
 *_files/
-
-###############################################################################
-# OS files
-###############################################################################
+.Rproj.user/
+.Rhistory
+.RData
+.Ruserdata
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
 .DS_Store
 Thumbs.db
-
-###############################################################################
-# Temporary files
-###############################################################################
-*.log
+~$*
 *.tmp
 *.bak
 *.swp
+
+# knit_all.R run logs
+knit_logs/

@@ -1,0 +1,738 @@
+---
+title: "Extended Figure S3 (panels D, E) — RT-qPCR ΔΔCt quantification of TH and HMGB1 expression with nested mixed models in young vs aged midbrain organoids"
+author: "Cora, Virginia (MERLN)"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+
+*Set global chunk options for echo, messages and warnings.*
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+```
+
+
+*Load the required packages.*
+
+```{r load-packages}
+library(tidyverse)
+local({ d <- normalizePath(getwd(), winslash = "/")
+  while (!file.exists(file.path(d, "R", "nested_stats.R"))) {
+    p <- dirname(d); if (identical(p, d)) stop("R/nested_stats.R not found above ", getwd()); d <- p }
+  source(file.path(d, "R", "nested_stats.R"), local = globalenv()) })
+library(readxl)
+```
+
+
+*Create the output folders.*
+
+```{r folders}
+dir.create("processed_data", showWarnings = FALSE)
+for (fd in c("figures", "results", "datasets")) dir.create(file.path("processed_data", fd), showWarnings = FALSE)
+```
+
+
+*Import the raw per-gene Cq tables and the plate design.*
+
+```{r import-data}
+data_1 <- read_csv2("raw_data/Raw_data_qPCR_01005/20250910_qPCR01005_1_HMGB1 -  Quantification Cq Results.csv") %>% select(Well,Target,Cq) %>% mutate(Target = "HMGB1")
+data_2 <- read_csv2("raw_data/Raw_data_qPCR_01005/20250910_qPCR01005_2_TH -  Quantification Cq Results.csv")  %>% select(Well,Target,Cq) %>% mutate(Target = "TH")
+data_3 <- read.csv2("raw_data/Raw_data_qPCR_01005/20250910_qPCR01005_3_RPL37A -  Quantification Cq Results.csv") %>% select(Well,Target,Cq) %>% mutate(Target = "RPL37A")
+data_5 <- read_csv2("raw_data/Raw_data_qPCR_01005/20250910_qPCR01005_5_LAMB1 -  Quantification Cq Results.csv") %>% select(Well,Target,Cq) %>% mutate(Target = "LAMB1")
+data_7 <- read_csv2("raw_data/Raw_data_qPCR_01005/20250910_qPCR01005_7_CDKN1A -  Quantification Cq Results.csv") %>% select(Well,Target,Cq) %>% mutate(Target = "CDKN1A")
+
+metadata <- read_excel("raw_data/Raw_data_qPCR_01005/plate_design_01005.xlsx") %>% column_to_rownames(var = names(.)[1])
+```
+
+*Map each well to its sample using the plate design.*
+
+```{r annotate Wells from plate desing}
+annotate_wells <- function(raw_df, meta_df) {
+  meta_tidy <- meta_df %>%
+    mutate(Row = LETTERS[1:nrow(meta_df)]) %>%
+    pivot_longer(
+      cols = -Row,
+      names_to = "Col",
+      values_to = "Sample"
+    ) %>%
+    mutate(
+      Col = sprintf("%02d", as.integer(Col)),
+      Well = paste0(Row, Col)
+    ) %>%
+    select(Well, Sample)
+  
+  raw_df %>%
+    left_join(meta_tidy, by = "Well")
+}
+
+data_1_ann <- annotate_wells(data_1, metadata)
+data_2_ann <- annotate_wells(data_2, metadata)
+data_3_ann <- annotate_wells(data_3, metadata)
+data_5_ann <- annotate_wells(data_5, metadata)
+data_7_ann <- annotate_wells(data_7, metadata)
+```
+
+
+*Reshape the Cq data to one tidy row per well and gene.*
+
+```{r clean-data}
+
+extract_metadata <- function(df) {
+  df %>%
+    separate(
+      col = Sample,
+      into = c("Batch", "Line", "Treatment"),
+      sep = "_",
+      remove = FALSE
+    ) %>%
+    mutate(Treatment = case_when(
+      str_detect(Treatment, "Y") ~ "YOUNG",
+      TRUE ~ "AGED"
+    ),
+    Sample_Type = case_when(
+      str_detect(Line, "338") ~ "PD",
+      str_detect(Line, "A13") ~ "HT",
+      str_detect(Line, "T4 MUT") ~ "PD",
+      TRUE ~ "HT"
+    ),
+    Sample_Type_split = case_when(
+      str_detect(Line, "A13") ~ "HT",
+      str_detect(Line, "338") ~ "PD",
+      str_detect(Line, "GC") ~ "T4 GC",
+      str_detect(Line, "MUT") ~ "T4 MUT"
+      ),
+    Sample = gsub("_[0-9]+$", "", Sample),
+    Dataset = "02"
+    )
+}
+
+data_1_tidy <- extract_metadata(data_1_ann)
+data_2_tidy <- extract_metadata(data_2_ann)
+data_3_tidy <- extract_metadata(data_3_ann)
+data_5_tidy <- extract_metadata(data_5_ann)
+data_7_tidy <- extract_metadata(data_7_ann)
+
+
+data <- bind_rows(data_1_tidy, data_2_tidy, data_3_tidy, data_5_tidy, data_7_tidy) 
+
+write.csv(data, "processed_data/datasets/01005_ann.csv")
+```
+
+
+*Drop flagged or low-quality measurements.*
+
+```{r filtering-data}
+data <- data %>%
+  filter(!is.na(Sample))
+```
+
+
+*Flag technical replicates deviating more than 2 Cq from the sample median.*
+
+```{r}
+data_flagged <- data %>%
+  group_by(Sample, Target) %>%
+  mutate(
+    med = median(Cq, na.rm = TRUE),
+    deviation = abs(Cq - med),
+    keep = deviation <= 2 | is.na(deviation)
+  ) %>%
+  ungroup()
+```
+
+
+*Tabulate kept and removed replicates per sample and gene, then save.*
+
+```{r}
+qc_table <- data_flagged %>%
+  group_by(Sample, Target) %>%
+  summarise(
+    n_total   = n(),
+    n_kept    = sum(keep, na.rm = TRUE),
+    n_removed = n_total - n_kept,
+    n_na      = sum(is.na(Cq)),   
+    .groups = "drop"
+  ) %>%
+  mutate(
+    frac_kept    = n_kept / n_total,
+    frac_removed = n_removed / n_total
+  )
+
+write.csv(qc_table, "processed_data/datasets/01005_qc_table.csv")
+```
+
+
+*Average technical replicates to one Cq per sample and gene.*
+
+```{r aggregate-data}
+data_flagged <- data_flagged %>%
+  filter(keep) %>%
+  select(-med, -deviation, -keep) %>%
+  filter(!is.na(Cq))
+
+data_summary <- data_flagged %>%
+  group_by(Target, Sample) %>%
+  summarise(
+    Cq_mean = mean(Cq), 
+    Treatment = first(Treatment), 
+    Batch = first(Batch), 
+    Line = first(Line), 
+    Sample_Type = first(Sample_Type),
+    Sample_Type_split = first(Sample_Type_split),
+    Condition = paste(Sample_Type, Treatment),
+    Condition_split = paste(Sample_Type_split, Treatment),
+    Condition_split_new = case_when(
+      Condition_split == "T4 MUT YOUNG" ~ "PD YOUNG",
+      Condition_split == "T4 MUT AGED" ~ "PD AGED",
+      TRUE ~ Condition_split
+    ),
+    .groups = "drop"
+  )
+
+data_ct <- data_summary %>%
+  pivot_wider(names_from = Target, values_from = Cq_mean) %>%
+  column_to_rownames(var = "Sample") 
+
+write.csv(data_ct, "processed_data/datasets/01005_summ.csv")
+```
+
+
+*Normalise each gene to the RPL37A housekeeping gene (ΔCt).*
+
+```{r calculate the ΔCt}
+data_ct <-  data_ct %>%
+  mutate(across(CDKN1A:TH, ~ . - RPL37A))
+
+data_ct$Sample <- rownames(data_ct)
+```
+
+
+*Compute ΔΔCt and fold change relative to the young reference.*
+
+```{r calculate the ΔΔCt}
+
+ctrl_means <- data_ct %>%
+  filter(Condition_split == "HT YOUNG") %>%
+  summarise(across(CDKN1A:TH, \(x) mean(x, na.rm = TRUE)))
+
+data_ct_norm <- data_ct %>%
+  mutate(across(CDKN1A:TH, ~ .x - ctrl_means[[cur_column()]])) %>%
+  mutate(across(CDKN1A:TH, ~ 2^(-.x)))
+
+write.csv(data_ct_norm, "processed_data/datasets/01005_finalfig.csv", row.names = FALSE)
+```
+
+
+# FACTOR LEVELS
+*Set the line and condition factor levels.*
+
+```{r set-factor-levels}
+set_factor_levels <- function(df) {
+  df %>%
+    mutate(
+      Condition = factor(Condition, levels = c("HT YOUNG", "HT AGED", "PD YOUNG", "PD AGED")),
+      Condition_split = factor(Condition_split, levels = c("HT YOUNG", "HT AGED", "T4 GC YOUNG", "T4 GC AGED", "T4 MUT YOUNG", "T4 MUT AGED", "PD YOUNG", "PD AGED")),
+      Sample_Type = factor(Sample_Type, levels = c("HT", "PD")),
+      Sample_Type_split = factor(Sample_Type_split, levels = c("HT", "T4 GC", "T4 MUT", "PD")),
+      Treatment = factor(Treatment, levels = c("YOUNG", "AGED")),
+      Condition_split_new = factor(Condition_split_new, levels = c(
+        "HT YOUNG", "HT AGED", "GC YOUNG", "GC AGED", "PD YOUNG", "PD AGED"
+      ))
+    )
+}
+
+data_ct_norm <- set_factor_levels(data_ct_norm)
+```
+
+
+# PANELS (one dot per RNA sample, open circle = mean, bar = SD)
+
+*Multiple testing: brackets report uncorrected P (planned comparisons, all reported). The family below defines the BH-adjusted values written to the results CSVs for the supplementary table.*
+
+```{r multiple-testing}
+BH_FAMILIES <- c(ExtFig3_d_TH = "qPCR run 01005", ExtFig3_e_HMGB1 = "qPCR run 01005")
+```
+
+*Panel style shared with the imaging figures (copied from the hMO ICC script): one dot per RNA sample (shape = batch), open circle = mean, bar = SD; Y/A labels, line names, per-line and overall aging brackets with Line×Age; organoid panel width. Statistics come from `R/nested_stats.R`.*
+
+```{r helpers}
+condition_colors <- c(
+  "HT YOUNG"     = "#b9d987", "HT AGED"     = "#1B7837",
+  "T4 GC YOUNG"  = "lightpink", "T4 GC AGED" = "orchid4",
+  "T4 MUT YOUNG" = "#74acd0", "T4 MUT AGED" = "#2166AC",
+  "PD YOUNG"     = "#74acd0", "PD AGED"     = "#2166AC"
+)
+
+target_comparisons <- list(
+  c("HT YOUNG", "HT AGED"),
+  c("T4 GC YOUNG", "T4 GC AGED"),
+  c("T4 MUT YOUNG", "T4 MUT AGED"),
+  c("PD YOUNG", "PD AGED")
+)
+
+SV_PANEL_H_CM     <- 4.3
+SV_WIDTH_PER_LINE <- 0.85
+SV_WIDTH_EXTRA_CM <- 0.7
+SV_FONT           <- "Arial"
+SV_LINE_LABELS    <- c("HT" = "HT", "T4 GC" = "PD1 GC", "T4 MUT" = "PD1", "PD" = "PD2")
+SV_BATCH_SHAPES   <- c(24, 22, 23, 25)
+
+sv_pt <- function(x) x / 2.13
+
+sv_p_label <- function(p, alpha = 0.05) {
+  ifelse(is.na(p), "", ifelse(p >= alpha, "ns",
+         ifelse(p < 0.001, "P<0.001", sprintf("P=%.2g", p))))
+}
+
+sv_theme <- function(base = 6, bottom = 21) {
+  theme_classic(base_size = base, base_family = SV_FONT) %+replace%
+    theme(axis.line         = element_line(linewidth = sv_pt(0.5), colour = "black"),
+          axis.ticks.y      = element_line(linewidth = sv_pt(0.5), colour = "black"),
+          axis.ticks.x      = element_blank(), axis.text.x = element_blank(),
+          axis.ticks.length = unit(0.8, "mm"),
+          axis.text.y       = element_text(size = base - 0.5, colour = "black"),
+          axis.title.y      = element_text(size = base, angle = 90, margin = margin(r = 1.5)),
+          axis.title.x      = element_blank(), legend.position = "none",
+          plot.title        = element_text(size = base, face = "bold", hjust = 0, margin = margin(b = 2)),
+          plot.margin       = margin(2, 2, bottom, 2))
+}
+
+.sv <- new.env()
+.sv$calls <- list(); .sv$raw <- list(); .sv$bh <- NULL; .sv$draw <- FALSE
+
+sv_global_p <- function(stats, fig_prefix, panel_id, collector = NULL) {
+  a <- attr(stats, "global"); g <- a[a$comparison == "GLOBAL aging effect", ]
+  ia <- a$p_raw[grepl("^Line x Age interaction", a$comparison)]
+  p_int <- if (length(ia)) ia[1] else NA_real_
+  key <- paste0(fig_prefix, "_", panel_id)
+  .sv$raw[[key]] <- g$p_raw[1]
+  list(p = g$p_raw[1], type = "uncorrected (planned comparison)", p_int = p_int)
+}
+
+make_panel <- function(...) {
+  .sv$calls[[length(.sv$calls) + 1]] <- list(...)
+  invisible(NULL)
+}
+
+sv_finish <- function(res_dir = "processed_data/results") {
+  if (!length(.sv$calls)) return(invisible(NULL))
+  .sv$draw <- FALSE; .sv$bh <- NULL; .sv$raw <- list()
+  for (cl in .sv$calls) do.call(.make_panel_body, cl)
+  raw <- unlist(.sv$raw)
+  fam <- BH_FAMILIES[names(raw)]
+  if (anyNA(fam)) stop("No experiment for panel(s) ", paste(names(raw)[is.na(fam)], collapse = ", "),
+                       " - add them to BH_FAMILIES (chunk multiple-testing)")
+  .sv$draw <- TRUE
+  for (cl in .sv$calls) do.call(.make_panel_body, cl)
+  fs <- file.path(res_dir, paste0(names(raw), "_stats_nested.csv"))
+  for (k in seq_along(fs)) if (file.exists(fs[k])) {
+    x <- utils::read.csv(fs[k], stringsAsFactors = FALSE)
+    x$p_BH_across_panels <- NULL; x$correction_family_global <- NULL
+    x$experiment <- unname(fam[k])
+    utils::write.csv(x, fs[k], row.names = FALSE)
+  }
+  out <- data.frame(panel = names(raw), experiment = unname(fam), p_raw = unname(raw))
+  print(out, row.names = FALSE)
+  invisible(out)
+}
+
+sv_aging_label <- function(gp) {
+  lab <- paste("Aging", sv_p_label(gp$p))
+  if (!is.null(gp$p_int) && !is.na(gp$p_int))
+    lab <- paste0(lab, "\nLine\u00d7Age ", sv_p_label(gp$p_int))
+  lab
+}
+
+#' @param df         one row per field / area / section
+#' @param param      response column
+#' @param cond_col   "LINE AGE" column (e.g. "T4 GC YOUNG"), as for nested_compare()
+#' @param batch_col  batch / derivation / passage column (shape of the dots)
+#' @param well_col   well / slide column (needed for rep_level = "well" and for the
+#'                   field -> well -> batch averaging); NULL = average fields directly
+#' @param rep_level  what the small dots are: "batch" (one per culture), "well" (ASC wells)
+#'                   or "field" (every field / section, e.g. hMO sections)
+#' @param stats      result of nested_compare() for the same data
+#' @param layout     "by_line" or "by_age"
+#' @param global_p   list(p, type) from sv_global_p(): "by_age" -> the single bracket;
+#'                   "by_line" -> an extra wide bracket over all lines ("Aging P=...")
+#' @param rep_size   size of the replicate dots (default 0.8; 0.55 with batch_means)
+#' @param lines      line order as in cond_col (default: order of first appearance in colors)
+#' @param center     how fields are averaged into wells/batches and batches into the
+#'                   summary: "mean" (open circle = mean, bar = SD), "geomean" (geometric
+#'                   mean of the values > 0, bar = x/÷ geometric SD; the quantity the log
+#'                   model estimates, robust to single extreme ratios) or "median"
+#'                   (bar = min-max of the batch values)
+#' @param summary_level "dots": open circle = mean of the plotted dots, bar = SD across them;
+#'                   "batch": mean and SD across the batch (culture) means, i.e. the level
+#'                   the nested model tests against
+#' @param batch_means TRUE: also draw each batch (culture) mean as a larger symbol,
+#'                   with the plotted well dots smaller and lighter
+#' @param log_y      TRUE: log10 y axis. Violins of the positive values; zero fields and
+#'                   zero means drawn on a separate "0" row under a break mark; open circle
+#'                   = geometric mean (mean of log10), bar = x/÷ geometric SD
+#' @param y_cap      linear axis only: NULL (full range), "auto" or a number. Fields above
+#'                   the cap are drawn on a separate top row ("> cap") under a break mark;
+#'                   the violins show the fields up to the cap. "auto" = the smallest round
+#'                   value above every replicate dot, every mean + SD and the 98th
+#'                   percentile of the fields, so no dot, mean or bar is ever cut
+#' @param y_crop     "none" (full range) or "whisker": as in the published panels, the y axis
+#'                   stops just above the highest upper whisker (Tukey, of the fields per
+#'                   condition) or the highest mean; violins, dots and bars above it are cropped
+#' @param y_from_zero with y_crop: axis starts at 0 (TRUE) or just below the lowest field (FALSE)
+#' @param violin     FALSE: no violin (qPCR: one dot per RNA sample, mean +/- SD only)
+#' @param zeros      "keep" (violin and dots show every field) or "drop" (fields with
+#'                   value 0 removed, as in the log model of nested_compare())
+SV_BREAK_AT <- 2.5
+
+sv_panel <- function(df, param, cond_col, batch_col, well_col = NULL,
+                     rep_level = c("batch", "well", "field"), stats = NULL,
+                     layout = c("by_line", "by_age"), global_p = NULL,
+                     colors, ylab = NULL, title = NULL, lines = NULL,
+                     line_labels = SV_LINE_LABELS, ylim = NULL, zeros = c("keep", "drop"),
+                     summary_level = c("dots", "batch"), batch_means = FALSE,
+                     log_y = FALSE, y_cap = NULL, center = c("geomean", "mean", "median"),
+                     rep_size = NULL, y_crop = c("auto", "none", "whisker"), y_from_zero = TRUE,
+                     violin = TRUE) {
+  y_crop <- match.arg(y_crop)
+  center <- match.arg(center)
+  agg <- switch(center, mean = function(v) mean(v), median = function(v) stats::median(v),
+                geomean = function(v) if (any(v > 0)) exp(mean(log(v[v > 0]))) else 0)
+  smry <- function(v) {
+    if (center == "geomean") { v <- v[v > 0]; m <- exp(mean(log(v))); g <- exp(stats::sd(log(v)))
+      return(c(m = m, ymin = m / g, ymax = m * g)) }
+    if (center == "median") return(c(m = stats::median(v), ymin = min(v), ymax = max(v)))
+    c(m = mean(v), ymin = mean(v) - stats::sd(v), ymax = mean(v) + stats::sd(v))
+  }
+  summary_level <- match.arg(summary_level)
+  zeros <- match.arg(zeros)
+  if (log_y) zeros <- "drop"
+  rep_level <- match.arg(rep_level); layout <- match.arg(layout)
+  if (rep_level == "well" && is.null(well_col)) stop("rep_level = 'well' needs well_col")
+
+  cond <- as.character(df[[cond_col]])
+  f <- data.frame(Condition = cond,
+                  Line  = sub(" (YOUNG|AGED)$", "", cond),
+                  Age   = sub("^.* (YOUNG|AGED)$", "\\1", cond),
+                  Batch = as.character(df[[batch_col]]),
+                  Well  = if (is.null(well_col)) "w" else as.character(df[[well_col]]),
+                  value = df[[param]], stringsAsFactors = FALSE) %>%
+    filter(is.finite(value), Age %in% c("YOUNG", "AGED"))
+  if (zeros == "drop") f <- filter(f, value > 0)
+
+  if (is.null(lines)) lines <- unique(sub(" (YOUNG|AGED)$", "", names(colors)))
+  lines <- lines[lines %in% f$Line]; ng <- length(lines)
+  lab <- ifelse(lines %in% names(line_labels), line_labels[lines], lines)
+  xpos <- if (layout == "by_line")
+    function(L, A) (match(L, lines) - 1) * 2 + ifelse(A == "YOUNG", 1, 2) else
+    function(L, A) (ifelse(A == "YOUNG", 1, 2) - 1) * ng + match(L, lines)
+  f$x <- xpos(f$Line, f$Age)
+
+  wells <- f %>% group_by(Condition, Line, Age, Batch, Well, x) %>%
+    summarise(value = mean(value), .groups = "drop")
+  reps <- switch(rep_level, field = f, well = wells,
+    batch = wells %>% group_by(Condition, Line, Age, Batch, x) %>% summarise(value = mean(value), .groups = "drop"))
+  reps <- reps %>% arrange(x, Batch, value) %>% group_by(x) %>%
+    mutate(xj = x + if (n() == 1) 0 else seq(-0.2, 0.2, length.out = n())) %>% ungroup()
+  bmeans <- (if (rep_level == "field") f %>% group_by(Condition, Line, Age, Batch, x) %>%
+               summarise(value = if (any(value > 0)) exp(mean(log(value[value > 0]))) else 0, .groups = "drop")
+             else wells %>% group_by(Condition, Line, Age, Batch, x) %>%
+               summarise(value = mean(value), .groups = "drop")) %>%
+    left_join(reps %>% group_by(x, Batch) %>% summarise(xb = mean(xj), .groups = "drop"), by = c("x", "Batch"))
+  summ <- (if (summary_level == "batch") bmeans else reps) %>% group_by(Condition, x) %>%
+    summarise(m = smry(value)["m"], ymin = smry(value)["ymin"], ymax = smry(value)["ymax"],
+              .groups = "drop") %>% mutate(xs = x)
+
+  lo <- if (is.null(ylim)) 0 else ylim[1]
+  top <- if (is.null(ylim)) max(f$value, summ$ymax, na.rm = TRUE) else ylim[2]
+  f_zero <- f[0, ]; ybr <- waiver(); ylb <- waiver(); zf <- NA
+
+  if (log_y) {
+    pos <- c(f$value, reps$value, bmeans$value); has0 <- any(pos == 0); pos <- pos[pos > 0]
+    zf  <- log10(min(pos)) - 0.35
+    tr  <- function(v) ifelse(v > 0, log10(v), zf)
+    src <- if (summary_level == "batch") bmeans else reps
+    summ <- src %>% filter(value > 0) %>% group_by(Condition, x) %>%
+      summarise(m = mean(log10(value)), s = sd(log10(value)), .groups = "drop") %>%
+      mutate(xs = x, ymin = m - s, ymax = m + s)
+    f_zero <- f %>% filter(value == 0) %>% mutate(value = zf)
+    f <- f %>% filter(value > 0) %>% mutate(value = log10(value))
+    reps$value <- tr(reps$value); bmeans$value <- tr(bmeans$value)
+    top <- max(f$value, reps$value, summ$ymax, na.rm = TRUE)
+    lo  <- if (has0) zf - 0.12 else log10(min(pos)) - 0.04 * (top - log10(min(pos)))
+    tick_lo <- if (has0) zf + 0.25 else lo
+    pick_ticks <- function(m) { v <- log10(as.vector(outer(m, 10^(-8:8)))); sort(v[v > tick_lo & v <= top]) }
+    cand <- pick_ticks(c(1, 2, 5))
+    if (length(cand) > 6) cand <- cand[abs(cand - round(cand)) < 1e-9]
+    if (length(cand) < 2) {
+      cand <- pick_ticks(1:9)
+      if (length(cand) > 5) cand <- cand[unique(round(seq(1, length(cand), length.out = 5)))]
+    }
+    lab10 <- vapply(10^cand, function(v) format(signif(v, 1), scientific = FALSE,
+                                                drop0trailing = TRUE, trim = TRUE), "")
+    ybr <- if (has0) c(zf, cand) else cand
+    ylb <- if (has0) c("0", lab10) else lab10
+  }
+  brk_y <- if (log_y && has0) zf + 0.14 else NA
+
+  if (!log_y && !is.null(y_cap)) {
+    need <- max(if (rep_level != "field") reps$value, bmeans$value,
+                summ$ymax,
+                stats::quantile(f$value, 0.98), na.rm = TRUE)
+    cap <- if (identical(y_cap, "auto")) {
+      st <- 10^floor(log10(need)) / 2; ceiling(need / st) * st
+    } else as.numeric(y_cap)
+    if (cap < max(f$value)) {
+      span <- cap - lo; yr <- cap + 0.16 * span
+      hi <- f %>% filter(value > cap) %>% mutate(value = yr)
+      if (rep_level != "field") f_zero <- bind_rows(f_zero, hi)
+      f <- f %>% filter(value <= cap)
+      reps$value <- pmin(reps$value, yr); bmeans$value <- pmin(bmeans$value, yr)
+      top <- yr; brk_y <- cap + 0.08 * span
+      ybr <- c(pretty(c(lo, cap), n = 4), yr); ybr <- ybr[ybr <= cap | ybr == yr]
+      ylb <- c(format(ybr[-length(ybr)], drop0trailing = TRUE, trim = TRUE),
+               paste0(">", format(cap, drop0trailing = TRUE)))
+      message(nrow(hi), " field(s) above ", cap, " drawn on the top row")
+    }
+  }
+  n_cropped <- 0
+  if (!log_y && is.null(y_cap) && y_crop == "whisker") {
+    wh  <- f %>% group_by(x) %>% summarise(w = grDevices::boxplot.stats(value)$stats[5], .groups = "drop")
+    top <- max(wh$w, summ$m, na.rm = TRUE)
+    lo  <- if (y_from_zero) 0 else { m <- min(f$value); m - 0.08 * (top - m) }
+    n_cropped <- sum(f$value > top)
+    reps <- reps[reps$value <= top & reps$value >= lo, ]
+    bmeans <- bmeans[bmeans$value <= top, ]
+  }
+  if (!log_y && is.null(y_cap) && is.null(ylim) && y_crop == "auto") {
+    wh   <- f %>% group_by(x) %>%
+              summarise(w = grDevices::boxplot.stats(value)$stats[5], .groups = "drop")
+    unit <- c(if (batch_means) bmeans$value else reps$value, summ$ymax, summ$m)
+    cap  <- max(wh$w, unit, na.rm = TRUE)
+    lo   <- if (y_from_zero) 0 else { m <- min(f$value, na.rm = TRUE); m - 0.08 * (cap - m) }
+    mx   <- max(f$value, na.rm = TRUE)
+    if (!is.finite(mx) || !is.finite(cap) || cap <= 0 || mx <= SV_BREAK_AT * cap) {
+      top <- mx
+      message(sprintf("  axis complete to %.3g (squeeze %.1fx, no break)", top, mx / cap))
+    } else {
+      span <- cap - lo; yr <- cap + 0.16 * span
+      hi <- f %>% dplyr::filter(value > cap) %>% dplyr::mutate(value = yr)
+      if (rep_level != "field") f_zero <- dplyr::bind_rows(f_zero, hi)
+      f <- f %>% dplyr::filter(value <= cap)
+      reps$value <- pmin(reps$value, yr); bmeans$value <- pmin(bmeans$value, yr)
+      top <- yr; brk_y <- cap + 0.08 * span
+      ybr <- c(pretty(c(lo, cap), n = 4), yr); ybr <- ybr[ybr <= cap | ybr == yr]
+      ylb <- c(format(ybr[-length(ybr)], drop0trailing = TRUE, trim = TRUE),
+               paste0(">", format(signif(cap, 3), drop0trailing = TRUE)))
+      message(sprintf("  %d value(s) above %.3g on the top row (squeeze %.1fx, break drawn)",
+                      nrow(hi), cap, mx / cap))
+    }
+  }
+  rng <- top - lo; y_br <- top + 0.06 * rng
+
+  vd <- ggplot2::layer_data(ggplot(f, aes(x, value, group = x)) +
+          geom_violin(width = 0.85, scale = "width", trim = TRUE))
+  vd <- vd[vd$y >= lo & vd$y <= top, ]
+  vpoly <- do.call(rbind, lapply(split(vd, vd$group), function(g) {
+    g <- g[order(g$y), ]
+    data.frame(x = c(g$x - g$violinwidth * (g$x - g$xmin), rev(g$x + g$violinwidth * (g$xmax - g$x))),
+               y = c(g$y, rev(g$y)), x0 = g$x[1])
+  }))
+  vpoly$Condition <- f$Condition[match(vpoly$x0, f$x)]
+  if (n_cropped) message(n_cropped, " field(s) above ", signif(top, 3), " cropped from the plot (as in the published panels)")
+
+  if (layout == "by_line") {
+    inner <- data.frame(x = seq_len(2 * ng), lab = rep(c("Y", "A"), ng))
+    outer <- data.frame(x = seq(1.5, by = 2, length.out = ng), lab = lab, half = 0.75)
+    vl <- seq(2.5, by = 2, length.out = ng - 1)
+    ang <- 0; hj <- 0.5; vj <- 1; isz <- 5; y_seg <- -0.13; y_out <- -0.15; bottom <- 21
+  } else {
+    inner <- data.frame(x = seq_len(2 * ng), lab = rep(lab, 2))
+    outer <- data.frame(x = c((ng + 1) / 2, ng + (ng + 1) / 2), lab = c("Young", "Aged"),
+                        half = ng / 2 - 0.25)
+    vl <- ng + 0.5
+    ang <- 90; hj <- 1; vj <- 0.5; isz <- 4.5; y_seg <- -0.32; y_out <- -0.34; bottom <- 36
+  }
+
+  shp <- setNames(rep(SV_BATCH_SHAPES, length.out = length(unique(reps$Batch))), sort(unique(reps$Batch)))
+
+  p <- ggplot() +
+    annotate("segment", x = vl, xend = vl, y = lo, yend = top + 0.03 * rng,
+             linetype = "dotted", linewidth = sv_pt(0.5), colour = "grey45") +
+    { if (violin) geom_polygon(data = vpoly, aes(x, y, group = x0, fill = Condition), colour = NA, alpha = 0.5) } +
+    geom_point(data = f_zero, aes(x, value, colour = Condition),
+               position = position_jitter(width = 0.2, height = 0, seed = 1),
+               size = 0.35, alpha = 0.7, stroke = 0) +
+    geom_point(data = reps, aes(xj, value, fill = Condition, shape = Batch),
+               size = if (!is.null(rep_size)) rep_size else if (batch_means) 0.55 else 0.8,
+               alpha = if (batch_means) 0.6 else 1,
+               stroke = sv_pt(0.25), colour = if (batch_means) "grey30" else "black") +
+    { if (batch_means) geom_point(data = bmeans, aes(xb, value, fill = Condition, shape = Batch),
+                                  size = 1.3, stroke = sv_pt(0.5), colour = "black") } +
+    geom_errorbar(data = summ, aes(xs, ymin = pmax(ymin, lo), ymax = pmin(ymax, top)),
+                  width = 0.16, linewidth = sv_pt(0.7), colour = "black") +
+    geom_point(data = summ, aes(xs, m), shape = 21, fill = "white", colour = "black",
+               size = 1.385, stroke = sv_pt(0.9)) +
+    geom_text(data = inner, aes(x, lo - 0.04 * rng, label = lab), angle = ang, hjust = hj,
+              vjust = vj, size = isz / .pt, family = SV_FONT) +
+    geom_segment(data = outer, aes(x = x - half, xend = x + half,
+                                   y = lo + y_seg * rng, yend = lo + y_seg * rng), linewidth = sv_pt(0.5)) +
+    geom_text(data = outer, aes(x, lo + y_out * rng, label = lab), vjust = 1, size = 6 / .pt,
+              fontface = "bold", family = SV_FONT) +
+    scale_x_continuous(expand = expansion(add = 0.4)) +
+    scale_y_continuous(breaks = ybr, labels = ylb, expand = expansion(mult = c(0, 0.02))) +
+    scale_fill_manual(values = colors) + scale_colour_manual(values = colors) +
+    scale_shape_manual(values = shp) +
+    { if (!is.na(brk_y)) annotate("text", x = 0.6, y = brk_y, label = "//",
+                                  size = 5 / .pt, family = SV_FONT) } +
+    coord_cartesian(ylim = c(lo, top + (if (layout == "by_line" && !is.null(global_p)) 0.34 else 0.16) * rng +
+                               (if (!is.null(global_p$p_int) && !is.na(global_p$p_int)) 0.08 * rng else 0)),
+                    clip = "off") +
+    labs(y = ylab, title = title) + sv_theme(bottom = bottom)
+
+  br <- NULL
+  if (layout == "by_line" && !is.null(stats) && nrow(stats)) {
+    L <- sub(" (YOUNG|AGED)$", "", stats$group1)
+    br <- data.frame(x1 = xpos(L, "YOUNG"), x2 = xpos(L, "AGED"), label = sv_p_label(stats$p_raw))
+  }
+  if (!is.null(br)) {
+    br <- br[!is.na(br$x1) & br$label != "", ]
+    p <- p + geom_segment(data = br, aes(x = x1, xend = x2, y = y_br, yend = y_br), linewidth = sv_pt(0.5)) +
+      geom_text(data = br, aes(x = (x1 + x2) / 2, y = y_br, label = label), vjust = -0.6,
+                size = 4.5 / .pt, family = SV_FONT)
+  }
+  if (layout == "by_line" && !is.null(global_p) && !is.na(global_p$p)) {
+    y_g <- top + 0.22 * rng; tk <- 0.025 * rng
+    p <- p + annotate("segment", x = c(1, 1, 2 * ng), xend = c(2 * ng, 1, 2 * ng),
+                      y = c(y_g, y_g, y_g), yend = c(y_g, y_g - tk, y_g - tk), linewidth = sv_pt(0.5)) +
+      annotate("text", x = (1 + 2 * ng) / 2, y = y_g, label = sv_aging_label(global_p),
+               vjust = -0.4, lineheight = 0.85, size = 4.5 / .pt, family = SV_FONT)
+  }
+  if (layout == "by_age" && !is.null(global_p) && !is.na(global_p$p)) {
+    x1 <- (ng + 1) / 2; x2 <- ng + (ng + 1) / 2; tk <- 0.025 * rng
+    p <- p + annotate("segment", x = c(x1, x1, x2), xend = c(x2, x1, x2),
+                      y = c(y_br, y_br, y_br), yend = c(y_br, y_br - tk, y_br - tk), linewidth = sv_pt(0.5)) +
+      annotate("text", x = (x1 + x2) / 2, y = y_br, label = sv_aging_label(global_p),
+               vjust = -0.4, lineheight = 0.85, size = 4.5 / .pt, family = SV_FONT)
+  }
+  attr(p, "n_lines") <- ng
+  p
+}
+
+sv_save <- function(p, file, n_lines = attr(p, "n_lines")) {
+  w <- SV_WIDTH_PER_LINE * n_lines + SV_WIDTH_EXTRA_CM
+  ggsave(paste0(file, ".pdf"), p, width = w, height = SV_PANEL_H_CM, units = "cm", device = cairo_pdf)
+  ggsave(paste0(file, ".png"), p, width = w, height = SV_PANEL_H_CM, units = "cm", dpi = 600, bg = "white")
+  invisible(w)
+}
+
+sv_save_both <- function(make, file, log = TRUE) {
+  if (!isTRUE(.sv$draw)) return(invisible(NULL))
+  p <- make(); sv_save(p, file)
+  if (log) sv_save(make(log_y = TRUE), paste0(file, "_log"))
+  invisible(p)
+}
+
+.make_panel_body <- function(df, param, panel_id, fig_prefix, ylab = NULL, save_log = TRUE,
+                             fig_dir = "processed_data/figures",
+                             res_dir = "processed_data/results") {
+  a <- df %>%
+    dplyr::filter(!(Sample %in% failed_samples), is.finite(.data[[param]]))
+  if (nrow(a) == 0) { warning("No data for panel ", panel_id); return(invisible(NULL)) }
+  a$BatchKey <- a$Batch
+  stats_q <- nested_compare(a, param, cond_col = "Condition_split", batch_col = "BatchKey",
+                            well_col = NULL, comparisons = target_comparisons,
+                            unit = "RNA samples", fig_prefix = fig_prefix, panel_id = panel_id,
+                            res_dir = res_dir)
+  gp <- sv_global_p(stats_q, fig_prefix, panel_id)
+  if (is.na(gp$p_int)) {
+    dq <- data.frame(t = log(a[[param]]), Line = sub(" (YOUNG|AGED)$", "", a$Condition_split),
+                     Age = factor(sub("^.* (YOUNG|AGED)$", "\\1", a$Condition_split), levels = c("YOUNG", "AGED")),
+                     Round = interaction(sub("^.* (YOUNG|AGED)$", "\\1", a$Condition_split), a$BatchKey))
+    dq <- dq[is.finite(dq$t), ]
+    an <- tryCatch(as.data.frame(stats::anova(lmerTest::lmer(t ~ Line * Age + (1 | Round), data = dq))),
+                   error = function(e) NULL)
+    if (!is.null(an) && "Line:Age" %in% rownames(an)) {
+      gp$p_int <- an["Line:Age", "Pr(>F)"]
+      csv <- file.path(res_dir, paste0(fig_prefix, "_", panel_id, "_stats_nested.csv"))
+      tab <- utils::read.csv(csv, stringsAsFactors = FALSE)
+      if (!any(grepl("^Line x Age", tab$comparison))) {
+        ir <- tab[1, ]; ir[] <- NA
+        ir$figure <- fig_prefix; ir$panel <- panel_id; ir$parameter <- param; ir$line <- "ALL"
+        ir$comparison <- "Line x Age interaction (size of the aging effect differs between lines)"
+        ir$n_young <- tab$n_young[1]; ir$n_aged <- tab$n_aged[1]; ir$unit <- tab$unit[1]
+        ir$df <- an["Line:Age", "DenDF"]; ir$t <- an["Line:Age", "F value"]; ir$p_raw <- gp$p_int
+        ir$model <- "lmer(log(y) ~ Line * Age + (1 | Round) ), F test of Line:Age"
+        if ("role" %in% names(tab)) ir$role <- "secondary"
+        utils::write.csv(rbind(tab, ir), csv, row.names = FALSE)
+      }
+    }
+  }
+  draw <- function(...) sv_panel(a, param, cond_col = "Condition_split", batch_col = "Batch",
+                                 well_col = "Sample", rep_level = "well", summary_level = "dots",
+                                 center = "mean", violin = FALSE, rep_size = 1.1,
+                                 stats = stats_q, colors = condition_colors, ylab = ylab,
+                                 global_p = gp, ...)
+  p <- sv_save_both(draw, file.path(fig_dir, paste0(fig_prefix, "_", panel_id)), log = save_log)
+  if (isTRUE(.sv$draw)) sv_save(draw(layout = "by_age"), file.path(fig_dir, paste0(fig_prefix, "_", panel_id, "_by_age")))
+  if (!is.null(p)) print(p)
+  invisible(p)
+}
+```
+
+*Technical failures (same rule in every qPCR script, applied to the whole run before any statistics). For each target gene, the ΔCt of every sample is compared with the median ΔCt of that gene in the run. A sample is a technical failure when its ΔCt deviates by more than 5 cycles (> 32-fold) from the run median in EVERY target gene that is reliably detected in the run (Cq in ≥ 75% of samples), an undetermined value counting as deviating. A real biological change can move single genes this much (e.g. TH), but not all genes of a sample at once, including stably expressed ones; a uniformly low input shifts the reference gene as well and leaves ΔCt unchanged, so it is not flagged. Flagged samples are excluded from the statistics and plots and listed in processed_data/figures/excluded_samples_log.txt.*
+
+```{r failed-samples}
+QC_MAX_DEV   <- 5
+QC_MIN_DETECT <- 0.75
+target_genes <- setdiff(names(data_ct)[vapply(data_ct, is.numeric, TRUE)], "RPL37A")
+dct <- as.matrix(data_ct[target_genes])
+qc_genes <- target_genes[colMeans(!is.na(dct)) >= QC_MIN_DETECT]
+dev <- sweep(dct[, qc_genes, drop = FALSE], 2, apply(dct[, qc_genes, drop = FALSE], 2, median, na.rm = TRUE))
+off <- abs(dev) > QC_MAX_DEV | is.na(dev)
+is_failed <- length(qc_genes) >= 2 & apply(off, 1, all)
+failed_samples <- data_ct$Sample[is_failed]
+qc_report <- data.frame(Sample = data_ct$Sample, round(dev, 2),
+                        min_abs_deviation = round(apply(abs(dev), 1, function(x) suppressWarnings(min(x, na.rm = TRUE))), 2),
+                        excluded = is_failed, check.names = FALSE)
+write.csv(qc_report, "processed_data/datasets/qc_technical_failure_check.csv", row.names = FALSE)
+message("Genes used for the technical-failure check: ", paste(qc_genes, collapse = ", "))
+message("Failed samples excluded from the statistics and plots: ",
+        if (length(failed_samples)) paste(failed_samples, collapse = ", ") else "none")
+cat("Technical-failure rule: |dCt - run median dCt| > ", QC_MAX_DEV, " cycles in every target gene detected in >= ",
+    100 * QC_MIN_DETECT, "% of samples (", paste(qc_genes, collapse = ", "), ")\n",
+    "Failed samples excluded from statistics and plots: ",
+    if (length(failed_samples)) paste(failed_samples, collapse = ", ") else "none", "\n",
+    file = "processed_data/figures/excluded_samples_log.txt", sep = "")
+```
+
+# Panel d (ExtFig3) — TH
+
+*TH fold change (2^-ΔΔCt vs HT young), normalised to RPL37A.*
+
+```{r panel-d-TH, fig.width = 89/25.4, fig.height = 80/25.4}
+make_panel(data_ct_norm, "TH", "d_TH", "ExtFig3")
+```
+
+# Panel e (ExtFig3) — HMGB1
+
+*HMGB1 fold change (2^-ΔΔCt vs HT young), normalised to RPL37A.*
+
+```{r panel-e-HMGB1, fig.width = 89/25.4, fig.height = 80/25.4}
+make_panel(data_ct_norm, "HMGB1", "e_HMGB1", "ExtFig3")
+```
+
+
+# Overall aging effect: correction across panels, and the panels
+
+*Brackets show uncorrected P (planned comparisons: aging overall and aged vs young within each line). The BH-adjusted P (overall effect across the genes of this run; per line across the lines of a panel) are written to the results CSVs only.*
+
+```{r figure-level-bh, fig.width = 89/25.4, fig.height = 80/25.4}
+sv_finish()
+```
+
+*Print the R session information for reproducibility.*
+
+```{r}
+sessionInfo()
+```

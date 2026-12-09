@@ -1,0 +1,835 @@
+---
+title: "Figure 5 / Extended Figures S5–S6, panels — Genotype × age linear models, cross-line aging consistency and category-level effects in young vs aged astrocytes"
+author: "Cora, Virginia (MERLN)"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+*Set global chunk options.*
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+```
+
+
+## SECTION 0 — Libraries & Global Style
+
+*Load wrangling, modelling and plotting packages.*
+
+```{r libraries}
+library(tidyverse)
+library(emmeans)
+library(grid)
+library(purrr)
+library(ggh4x)
+library(ggrepel)
+```
+
+
+*Define the plot theme, colour palettes, feature labels and category groups.*
+
+```{r theme-and-colors}
+theme_asc <- function(base_size = 11) {
+  theme_bw(base_size = base_size) %+replace%
+    theme(
+      panel.grid.minor  = element_blank(),
+      panel.grid.major  = element_line(color = "grey92", linewidth = 0.3),
+      panel.border      = element_rect(color = "grey30", fill = NA, linewidth = 0.6),
+      axis.ticks        = element_line(color = "grey30", linewidth = 0.4),
+      axis.text         = element_text(color = "grey10", size = base_size - 1),
+      axis.title        = element_text(color = "grey10", size = base_size),
+      plot.title        = element_text(size  = base_size + 1, face = "bold",
+                                       hjust = 0.5, margin = margin(b = 6)),
+      legend.key.size   = unit(0.45, "cm"),
+      legend.text       = element_text(size = base_size - 2),
+      legend.title      = element_text(size = base_size - 1, face = "bold"),
+      strip.background  = element_rect(fill = "grey96", color = "grey50"),
+      strip.text        = element_text(size = base_size - 1, face = "bold"),
+      plot.margin       = margin(8, 8, 8, 8)
+    )
+}
+
+theme_set(theme_asc())
+
+cond_colors <- c(
+  "HT YOUNG" = "#b9d987",
+  "HT AGED"  = "#1B7837",
+  "PD YOUNG" = "#74acd0",
+  "PD AGED"  = "#2166AC"
+)
+
+effect_colors <- c(
+  "HT_age_contrast" = "#1b9e77",
+  "PD_baseline"     = "#d95f02",
+  "interaction"     = "#7570b3"
+)
+
+cond_levels <- c("HT YOUNG", "HT AGED", "PD YOUNG", "PD AGED")
+
+
+icc_rename <- c(
+  "a53BP1ByNc_mean"                    = "53BP1 area",
+  "Ki67ByNc_mean"                      = "Ki-67 area",
+  "BP21ByNuc_mean"                     = "p21 area",
+  "CC3ByNc_mean"                       = "CC3 area",
+  "AreaLamin_over_AreaNuclei"          = "Lamin B1 area",
+  "MitoArea_per_nucleus"               = "TOM20 area",
+  "MitoBodycountByMitocount_mean"      = "Mitochondrial bodies per mitochondrion",
+  "MitoShapeBySurface_mean"            = "Mitochondrial shape index",
+  "TotalLinkCount_per_skel"            = "Mitochondrial links per skeleton"
+)
+
+betagal_rename <- c(
+  "betaGalAreaTotal_mean"    = "SA-\u03b2-gal area",
+  "NucAreaTotal_norm_mean"   = "Nuclear area"
+)
+
+livecell_rename <- c(
+  "Mitophagy_fraction_area" = "Mitophagy fraction"
+)
+
+
+group_colors <- c(
+  "Senescence Hallmarks"     = "#4c78a8",
+  "Genome Stability"         = "#8da0cb",
+  "Cell Death"               = "#d1495b",
+  "Mitochondria & Autophagy" = "#f3722c",
+  "NESC Features"            = "#95caa6",
+  "Astrocyte Features"       = "#00798c",
+  "Dopaminergic Features"    = "#6a4c93",
+  "Lipid Metabolism"         = "#edae49"
+)
+
+make_group_strip <- function(colors, direction = "y") {
+  bg_list <- lapply(names(colors), function(nm) {
+    element_rect(fill = colors[nm], color = NA)
+  })
+  txt_list <- lapply(names(colors), function(nm) {
+    rgb_vals <- col2rgb(colors[nm])
+    lum <- (0.299 * rgb_vals[1] + 0.587 * rgb_vals[2] + 0.114 * rgb_vals[3]) / 255
+    txt_col <- ifelse(lum < 0.5, "white", "black")
+    element_text(color = txt_col, face = "bold", size = 8)
+  })
+  if (direction == "y") {
+    strip_themed(background_y = bg_list, text_y = txt_list)
+  } else {
+    strip_themed(background_x = bg_list, text_x = txt_list)
+  }
+}
+
+group_strip_y <- make_group_strip(group_colors, "y")
+
+all_categories <- c("Senescence", "SASP", "Cell Cycle", "Nuclear Lamina", "Nuclear Area", "DDR", "DDR GFAP+ Nuclei", "DDR TH+ Nuclei", "Chromatin State", "Telomeres", "Cell Death", "Mitochondria Content", "Mitochondria Network", "Mitochondria Morphology", "Mitochondrial Function", "Mitophagy", "Autophagy", "Stem Identity", "Ventral Midbrain Identity", "Astrocyte Content", "Astrocyte Branching", "DaN Content", "DaN Branching", "DaN Fragmentation", "Lipid Metabolism", "Sphingolipids", "Glycerophospholipids", "Glycerolipids", "Sterol lipids", "Prenol lipids", "Fatty acyls", "Other")
+
+category_groups <- tibble::tribble(
+  ~category, ~group,
+  "Senescence", "Senescence Hallmarks",
+  "SASP", "Senescence Hallmarks",
+  "Cell Cycle", "Senescence Hallmarks",
+  "Nuclear Lamina", "Senescence Hallmarks",
+  "Nuclear Area", "Senescence Hallmarks",
+  "DDR", "Genome Stability",
+  "DDR GFAP+ Nuclei", "Genome Stability",
+  "DDR TH+ Nuclei", "Genome Stability",
+  "Chromatin State", "Genome Stability",
+  "Telomeres", "Genome Stability",
+  "Cell Death", "Cell Death",
+  "Mitochondria Content", "Mitochondria & Autophagy",
+  "Mitochondria Network", "Mitochondria & Autophagy",
+  "Mitochondria Morphology", "Mitochondria & Autophagy",
+  "Mitochondrial Function", "Mitochondria & Autophagy",
+  "Mitophagy", "Mitochondria & Autophagy",
+  "Autophagy", "Mitochondria & Autophagy",
+  "Stem Identity", "NESC Features",
+  "Ventral Midbrain Identity", "NESC Features",
+  "Astrocyte Content", "Astrocyte Features",
+  "Astrocyte Branching", "Astrocyte Features",
+  "DaN Content", "Dopaminergic Features",
+  "DaN Branching", "Dopaminergic Features",
+  "DaN Fragmentation", "Dopaminergic Features",
+  "Lipid Metabolism", "Lipid Metabolism",
+  "Sphingolipids", "Lipid Metabolism",
+  "Glycerophospholipids", "Lipid Metabolism",
+  "Glycerolipids", "Lipid Metabolism",
+  "Sterol lipids", "Lipid Metabolism",
+  "Prenol lipids", "Lipid Metabolism",
+  "Fatty acyls", "Lipid Metabolism"
+)
+```
+
+
+## SECTION 1 — Load & Prepare Data
+
+*Read the integrated ASC table, drop unused features and set factors.*
+
+```{r load-data}
+asc_df <- read.csv("../../02_integration/asc/processed_data/datasets/asc_z_finalfig_formatted.csv")
+
+asc_df <- asc_df %>%
+  filter(!feature %in% c(
+    "MitoPerimPixels_per_nucleus",
+    "MeanMitoVol_mean",
+    "LinksPerMitoMean_mean",
+    "TotMitoVolume_per_nucleus",
+    "MitoBodyPixels_per_nucleus"
+  ))
+
+asc_df <- asc_df %>%
+  mutate(
+    Condition_split_new = factor(Condition_split_new, levels = cond_levels),
+
+    Genotype = factor(sub(" .*", "", Condition_split_new),
+                      levels = c("HT","PD")),
+
+    Age = factor(sub(".* ", "", Condition_split_new),
+                 levels = c("YOUNG","AGED")),
+
+    Modality = case_when(
+      tolower(Modality) == "icc"      ~ "ICC",
+      tolower(Modality) == "betagal"  ~ "BetaGal",
+      tolower(Modality) == "livecell" ~ "LiveCell",
+      TRUE                            ~ Modality
+    ) %>% factor(levels = c("BetaGal", "ICC", "LiveCell")),
+
+  )
+
+all_rename <- c(icc_rename, betagal_rename, livecell_rename)
+asc_df <- asc_df %>%
+  mutate(feature = ifelse(feature %in% names(all_rename),
+                          all_rename[feature], feature))
+```
+
+
+*Map each feature to a biological category and group per modality.*
+
+```{r feature-categories}
+
+feature_category_icc <- tibble(
+  feature = unique(asc_df$feature[asc_df$Modality == "ICC"]),
+  category = case_when(
+    feature == "53BP1 area"                   ~ "DDR",
+    feature == "Ki-67 area"                   ~ "Cell Cycle",
+    feature == "p21 area"                     ~ "Senescence",
+    feature == "CC3 area"           ~ "Cell Death",
+    feature == "Lamin B1 area"                 ~ "Nuclear Lamina",
+    feature == "TOM20 area"            ~ "Mitochondria Content",
+    feature %in% c("Mitochondrial bodies per mitochondrion",
+                   "Mitochondrial shape index")        ~ "Mitochondria Morphology",
+    feature == "Mitochondrial links per skeleton"              ~ "Mitochondria Network",
+    TRUE                                                   ~ "Other"
+  )
+)
+
+feature_category_betagal <- tibble(
+  feature = unique(asc_df$feature[asc_df$Modality == "BetaGal"]),
+  category = case_when(
+    feature == "SA-\u03b2-gal area"  ~ "Senescence",
+    feature == "Nuclear area" ~ "Nuclear Area",
+    TRUE                      ~ "Other"
+  )
+)
+
+feature_category_livecell <- tibble(
+  feature = unique(asc_df$feature[asc_df$Modality == "LiveCell"]),
+  category = case_when(
+    feature == "Mitophagy fraction" ~ "Mitophagy",
+    TRUE                            ~ "Other"
+  )
+)
+
+feature_category <- bind_rows(
+  mutate(feature_category_icc,      Modality = "ICC"),
+  mutate(feature_category_betagal,  Modality = "BetaGal"),
+  mutate(feature_category_livecell, Modality = "LiveCell")
+) %>%
+  left_join(category_groups, by = "category") %>%
+  mutate(group = ifelse(is.na(group), "Other", group))
+```
+
+
+*Print a header for the per-cell sample counts.*
+
+```{r sanity-check}
+cat("Sample counts per Genotype x Age cell (by Modality):\n")
+```
+
+
+## SECTION 2 — Feature-Level Linear Models
+
+Model: Score_z ~ Genotype * Age
+
+Three contrasts — emmeans grid follows expand.grid() order where Genotype varies FAST and Age varies SLOW:
+
+      1=HT YOUNG  2=PD YOUNG  3=HT AGED  4=PD AGED
+
+      HT_age_contrast = HT AGED - HT YOUNG      (healthy aging baseline)
+      PD_baseline     = PD YOUNG - HT YOUNG      (PD resting state shift)
+      interaction     = (PD aging) - (HT aging)   (does PD modify aging?)
+
+*Fit Score_z ~ Genotype × Age per feature and extract three contrasts.*
+
+```{r feature-linear-models}
+safe_model <- function(df) {
+  tryCatch(
+    lm(Score_z ~ Genotype * Age, data = df),
+    error = function(e) NULL
+  )
+}
+
+extract_contrasts <- function(model) {
+  emm <- emmeans(model, ~ Genotype * Age)
+  contrast(emm, method = list(
+    HT_age_contrast = c(-1,  0,  1,  0),
+    PD_baseline     = c(-1,  1,  0,  0),
+    interaction     = c( 1, -1, -1,  1)
+  )) %>% as.data.frame()
+}
+
+feature_results <- asc_df %>%
+  distinct(feature, Modality) %>%
+  pmap_dfr(function(feature, Modality) {
+
+    df <- asc_df %>%
+      filter(feature == !!feature, Modality == !!Modality)
+
+    design <- df %>%
+      dplyr::select(Sample, Genotype, Age) %>%
+      distinct() %>%
+      count(Genotype, Age)
+
+    if (nrow(design) < 4) {
+      message("Skipping feature: ", feature, " (", Modality, ")")
+      return(NULL)
+    }
+
+    m <- safe_model(df)
+
+    if (is.null(m)) {
+      message("Model failed: ", feature, " (", Modality, ")")
+      return(NULL)
+    }
+
+    res <- tryCatch(
+      extract_contrasts(m),
+      error = function(e) {
+        message("Contrast failed: ", feature, " (", Modality, ")")
+        return(NULL)
+      }
+    )
+
+    if (is.null(res)) return(NULL)
+
+    res %>% mutate(feature = feature, Modality = Modality)
+  })
+```
+
+
+## SECTION 3 — Feature Summary & Ordering
+
+*Tabulate contrast estimates per feature and add BH-adjusted P values.*
+
+```{r feature-summary}
+feature_summary <- feature_results %>%
+  dplyr::select(feature, Modality, contrast, estimate, p.value) %>%
+  pivot_wider(names_from  = contrast,
+              values_from = c(estimate, p.value))
+
+for (ctr in c("HT_age_contrast", "PD_baseline", "interaction")) {
+  pcol <- paste0("p.value_", ctr)
+  adjcol <- paste0("p.adj_", ctr)
+  if (pcol %in% names(feature_summary)) {
+    feature_summary[[adjcol]] <- p.adjust(feature_summary[[pcol]], method = "BH")
+  }
+}
+```
+
+
+## SECTION 3B — Cross-Line Aging Consistency
+
+Assess whether aging effects replicate across independent cell lines (HT, PD). For each feature, test the aging effect (AGED - YOUNG) separately in each line using emmeans contrasts, then measure:
+
+      n_sig              — number of lines where aging is significant (BH-FDR<0.05)
+      same_direction     — whether all lines agree on the direction of change
+      direction_agreement — fraction of lines agreeing on direction
+
+*Test per-line aging effects with BH correction and summarise their consistency.*
+
+```{r cross-line-consistency}
+asc_df <- asc_df %>%
+  mutate(
+    CellLine = case_when(
+      Line == "A13" ~ "HT",
+      Line == "338" ~ "PD",
+      TRUE          ~ NA_character_
+    ) %>% factor(levels = c("HT", "PD"))
+  )
+
+line_aging_contrasts <- list(
+  aging_HT = c(-1,  0,  1,  0),
+  aging_PD = c( 0, -1,  0,  1)
+)
+
+safe_model_line <- function(df) {
+  tryCatch(
+    lm(Score_z ~ CellLine * Age, data = df),
+    error = function(e) NULL
+  )
+}
+
+feature_age_tests <- asc_df %>%
+  distinct(feature, Modality) %>%
+  pmap_dfr(function(feature, Modality) {
+
+    df <- asc_df %>%
+      filter(feature == !!feature, Modality == !!Modality)
+
+    design <- df %>%
+      dplyr::select(Sample, CellLine, Age) %>%
+      distinct() %>%
+      count(CellLine, Age)
+
+    if (nrow(design) < 4) return(NULL)
+
+    m <- safe_model_line(df)
+    if (is.null(m)) return(NULL)
+
+    tryCatch({
+      emm <- emmeans(m, ~ CellLine * Age)
+      res <- contrast(emm, method = line_aging_contrasts) %>%
+        as.data.frame() %>%
+        mutate(feature = feature, Modality = Modality)
+      res
+    }, error = function(e) NULL)
+  })
+
+feature_age_by_line <- asc_df %>%
+  group_by(feature, Modality, CellLine, Age) %>%
+  summarise(mean_score = mean(Score_z, na.rm = TRUE), .groups = "drop") %>%
+  pivot_wider(names_from = Age, values_from = mean_score) %>%
+  mutate(age_effect = AGED - YOUNG)
+
+feature_age_tests <- feature_age_tests %>%
+  dplyr::group_by(contrast) %>%
+  dplyr::mutate(p.adj = p.adjust(p.value, method = "BH")) %>%
+  dplyr::ungroup()
+
+feature_consistency_stats <- feature_age_tests %>%
+  mutate(
+    sig       = p.adj < 0.05,
+    direction = case_when(
+      estimate > 0 ~ 1,
+      estimate < 0 ~ -1,
+      TRUE ~ NA_real_
+    )
+  ) %>%
+  group_by(feature, Modality) %>%
+  summarise(
+    n_sig          = sum(sig),
+    same_direction = (all(direction > 0) | all(direction < 0)),
+    n_lines        = n(),
+    .groups        = "drop"
+  )
+
+feature_consistency <- feature_age_by_line %>%
+  mutate(direction = case_when(
+    age_effect > 0  ~ "up",
+    age_effect < 0  ~ "down",
+    TRUE            ~ "neutral"
+  )) %>%
+  group_by(feature, Modality) %>%
+  summarise(
+    n_lines             = n(),
+    n_up                = sum(direction == "up"),
+    n_down              = sum(direction == "down"),
+    active_fraction     = (n_up + n_down) / n_lines,
+    direction_agreement = abs(n_up - n_down) / n_lines,
+    mean_effect         = mean(age_effect, na.rm = TRUE),
+    .groups             = "drop"
+  ) %>%
+  left_join(feature_consistency_stats,
+            by = c("feature", "Modality"), suffix = c("", ".stats")) %>%
+  left_join(feature_category, by = c("feature", "Modality")) %>%
+  mutate(
+    group        = factor(group, levels = names(group_colors)),
+    n_sig        = ifelse(is.na(n_sig), 0, n_sig),
+    sig_label    = ifelse(n_sig > 0, paste0(n_sig, "/", n_lines), ""),
+    core_label   = ifelse(direction_agreement == 1 & n_sig >= 2,
+                          as.character(feature), "")
+  )
+
+feature_consistency <- feature_consistency %>%
+  arrange(group, mean_effect) %>%
+  mutate(feature_f = factor(feature, levels = unique(feature)))
+```
+
+
+## SECTION 4 — Main Figure
+
+
+### Panel B — Aging effect vs PD baseline scatter
+
+*Plot HT age contrast against PD baseline shift for each feature.*
+
+```{r scatter-sig-helpers}
+sig_bin_fdr <- function(p) factor(dplyr::case_when(p < 0.05 ~ "FDR < 0.05",
+                                                    p < 0.1  ~ "FDR < 0.1",
+                                                    TRUE     ~ "ns"),
+                                  levels = c("FDR < 0.05", "FDR < 0.1", "ns"))
+sig_scales_pd <- list(
+  scale_discrete_manual(aesthetics = "stroke",
+                        values = c("FDR < 0.05" = 1.6, "FDR < 0.1" = 1.0, "ns" = 0.4),
+                        name = "PD baseline (BH-FDR)", drop = FALSE),
+  guides(stroke = guide_legend(override.aes = list(shape = 21, fill = "white", size = 4)))
+)
+add_sig_points <- function(p, data, size, alpha = 1) {
+  pt <- which(vapply(p$layers, function(l) inherits(l$geom, "GeomPoint"), logical(1)))
+  p$layers[[pt]] <- geom_point(aes(stroke = sig_level),
+                               size = size, alpha = alpha, color = "black")
+  p$data <- data
+  p + sig_scales_pd
+}
+```
+
+```{r panel-b-scatter}
+scatter_df <- feature_summary %>%
+  left_join(feature_category, by = c("feature", "Modality")) %>%
+  mutate(label = feature)
+
+p_scatter <- ggplot(scatter_df,
+                    aes(x = estimate_HT_age_contrast, y = estimate_PD_baseline,
+                        fill = group, shape = Modality, label = label)) +
+  geom_hline(yintercept = 0, color = "grey80", linewidth = 0.5) +
+  geom_vline(xintercept = 0, color = "grey80", linewidth = 0.5) +
+  geom_abline(slope = 1, intercept = 0,
+              linetype = "dashed", color = "grey60", linewidth = 0.5) +
+  geom_point(size = 3.5, alpha = 0.85, color = "black", stroke = 0.5) +
+  geom_text_repel(size = 2.5, color = "grey30", show.legend = FALSE,
+                  max.overlaps = Inf, segment.color = "grey70",
+                  segment.size = 0.3, min.segment.length = 0.2) +
+  scale_fill_manual(values = group_colors, name = "Biological group") +
+  scale_shape_manual(values = c("BetaGal" = 23, "ICC" = 21, "LiveCell" = 24),
+                     name = "Modality") +
+  guides(
+    fill  = guide_legend(override.aes = list(shape = 21, color = "black",
+                                             stroke = 0.4, size = 4)),
+    shape = guide_legend(override.aes = list(fill = "grey60", color = "black",
+                                             stroke = 0.5))
+  ) +
+  labs(
+    title = "PD baseline shift relative to HT age contrast",
+    x     = "HT age contrast (HT AGED - HT YOUNG)",
+    y     = "PD baseline: PD YOUNG - HT YOUNG"
+  ) +
+  theme(legend.position = "right")
+
+p_scatter
+```
+
+*Plot category-mean HT age contrast against PD baseline shift.*
+
+```{r panel-b-category-scatter}
+cat_scatter_summary <- feature_summary %>%
+  left_join(feature_category, by = c("feature", "Modality")) %>%
+  group_by(category, Modality, group) %>%
+  summarise(
+    mean_HT_age  = mean(estimate_HT_age_contrast, na.rm = TRUE),
+    mean_PD_base = mean(estimate_PD_baseline, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+p_cat_scatter <- ggplot(
+  cat_scatter_summary,
+  aes(x = mean_HT_age, y = mean_PD_base,
+      fill = group, shape = Modality, label = category)
+) +
+  geom_hline(yintercept = 0, color = "grey80", linewidth = 0.5) +
+  geom_vline(xintercept = 0, color = "grey80", linewidth = 0.5) +
+  geom_abline(slope = 1, intercept = 0,
+              linetype = "dashed", color = "grey60", linewidth = 0.5) +
+  geom_point(size = 4, color = "black", stroke = 0.5) +
+  geom_text_repel(size = 2.8, color = "grey30", show.legend = FALSE,
+                  max.overlaps = Inf, segment.color = "grey70",
+                  segment.size = 0.3, min.segment.length = 0.2) +
+  scale_fill_manual(values = group_colors, name = "Biological group") +
+  scale_shape_manual(values = c("BetaGal" = 23, "ICC" = 21, "LiveCell" = 24),
+                     name = "Modality") +
+  guides(
+    fill  = guide_legend(override.aes = list(shape = 21, color = "black",
+                                             stroke = 0.4, size = 4)),
+    shape = guide_legend(override.aes = list(fill = "grey60", color = "black",
+                                             stroke = 0.5))
+  ) +
+  labs(
+    title = "Category-level: PD baseline vs HT aging",
+    x     = "Mean HT age contrast (HT AGED - HT YOUNG)",
+    y     = "Mean PD baseline (PD YOUNG - HT YOUNG)"
+  ) +
+  theme(legend.position = "right")
+
+p_cat_scatter
+```
+
+
+## SECTION 5 — Category Summary (mean-based, no PCA)
+
+Category score = mean z-score of all features within a category x modality group. Modality is kept in the grouping so that BetaGal, ICC, and LiveCell measurements are never mixed.
+
+**Note.** Category scores are descriptive summaries, not independent statistical units. Features are equally weighted and may not be independent within a category. Interpret category-level p-values as exploratory.
+
+*Average feature z-scores into per-sample category scores.*
+
+```{r category-scores}
+df_cat <- left_join(asc_df, feature_category, by = c("feature", "Modality"))
+
+category_scores <- df_cat %>%
+  group_by(Sample, category, Modality) %>%
+  summarise(score = mean(Score_z, na.rm = TRUE), .groups = "drop") %>%
+  left_join(
+    asc_df %>%
+      dplyr::select(Sample, Condition_split_new, Genotype, Age) %>%
+      distinct(),
+    by = "Sample"
+  ) %>%
+  mutate(
+    category_label      = paste0(category, " (", Modality, ")"),
+    Condition_split_new = factor(Condition_split_new, levels = cond_levels)
+  )
+```
+
+
+*Correlate HT age contrasts from Score_z and Score_ref models.*
+
+```{r robustness-check-ref}
+feature_results_ref <- asc_df %>%
+  distinct(feature, Modality) %>%
+  pmap_dfr(function(feature, Modality) {
+    df <- asc_df %>% filter(feature == !!feature, Modality == !!Modality)
+    m <- tryCatch(lm(Score_ref ~ Genotype * Age, data = df), error = function(e) NULL)
+    if (is.null(m)) return(NULL)
+    tryCatch({
+      emm <- emmeans(m, ~ Genotype * Age)
+      contrast(emm, method = list(
+        HT_age_contrast = c(-1, 0, 1, 0)
+      )) %>% as.data.frame() %>%
+        mutate(feature = feature, Modality = Modality)
+    }, error = function(e) NULL)
+  })
+
+feature_summary_ref <- feature_results_ref %>%
+  dplyr::select(feature, Modality, contrast, estimate) %>%
+  pivot_wider(names_from = contrast, values_from = estimate,
+              names_prefix = "estimate_")
+
+robustness_cor <- cor(
+  feature_summary$estimate_HT_age_contrast,
+  feature_summary_ref$estimate_HT_age_contrast,
+  use = "complete.obs"
+)
+message("Robustness check — cor(Score_z, Score_ref) HT_age_contrast: ", round(robustness_cor, 4))
+```
+
+
+*Fit Genotype × Age models on category scores with BH-adjusted contrasts.*
+
+```{r category-models}
+cat_results <- category_scores %>%
+  group_by(category, Modality) %>%
+  group_modify(~ {
+
+    m <- tryCatch(
+      lm(score ~ Genotype * Age, data = .x),
+      error = function(e) NULL
+    )
+
+    if (is.null(m)) return(tibble())
+
+    emm <- emmeans(m, ~ Genotype * Age)
+
+    contrast(emm, method = list(
+      HT_age_contrast = c(-1,  0,  1,  0),
+      PD_baseline     = c(-1,  1,  0,  0),
+      interaction     = c( 1, -1, -1,  1)
+    )) %>%
+      as.data.frame()
+
+  }) %>%
+  ungroup() %>%
+  mutate(category_label = paste0(category, " (", Modality, ")"))
+
+cat_results <- cat_results %>%
+  group_by(contrast) %>%
+  mutate(p.adj = p.adjust(p.value, method = "BH")) %>%
+  ungroup()
+```
+
+*Version of both scatters coded by the BH-FDR of the PD baseline contrast (exported with suffix _sig).*
+
+```{r scatter-sig-versions}
+scatter_df_sig <- scatter_df %>% mutate(sig_level = sig_bin_fdr(p.adj_PD_baseline))
+p_scatter_sig <- add_sig_points(p_scatter, scatter_df_sig, size = 3.5, alpha = 0.85)
+cat_scatter_sig <- cat_scatter_summary %>%
+  left_join(cat_results %>% filter(contrast == "PD_baseline") %>%
+              dplyr::select(category, Modality, p.adj_PD_base = p.adj),
+            by = c("category", "Modality")) %>%
+  mutate(sig_level = sig_bin_fdr(p.adj_PD_base))
+p_cat_scatter_sig <- add_sig_points(p_cat_scatter, cat_scatter_sig, size = 4)
+p_scatter_sig
+p_cat_scatter_sig
+```
+
+*Bin category interaction effects by FDR and order by estimate.*
+
+```{r category-interaction}
+cat_interaction_df <- cat_results %>%
+  filter(contrast == "interaction") %>%
+  left_join(category_groups, by = "category") %>%
+  mutate(
+    group = ifelse(is.na(group), "Other", group),
+    sig_bin = case_when(
+      p.adj < 0.05 ~ "FDR < 0.05",
+      p.adj < 0.1  ~ "FDR < 0.1",
+      TRUE         ~ "ns"
+    ),
+    sig_bin = factor(sig_bin, levels = c("FDR < 0.05", "FDR < 0.1", "ns"))
+  )
+
+cat_int_order <- cat_interaction_df %>%
+  arrange(estimate) %>%
+  mutate(cat_mod = paste0(category, " (", Modality, ")")) %>%
+  pull(cat_mod) %>%
+  unique()
+cat_interaction_df <- cat_interaction_df %>%
+  mutate(cat_mod = factor(paste0(category, " (", Modality, ")"), levels = cat_int_order))
+```
+
+*Plot category-level Genotype × Age interaction effects with FDR levels.*
+
+```{r category-interaction-styled}
+cat_interaction_styled_df <- cat_interaction_df %>%
+  mutate(
+    sig_level = case_when(
+      p.adj < 0.05 ~ "FDR < 0.05",
+      p.adj < 0.1  ~ "FDR < 0.1",
+      TRUE         ~ "ns"
+    ),
+    category = factor(category, levels = unique(cat_interaction_df$category[order(cat_interaction_df$estimate)]))
+  )
+
+p_cat_interaction_styled <- ggplot(cat_interaction_styled_df,
+                                    aes(x = estimate, y = category,
+                                        fill = group, shape = Modality)) +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "grey40", linewidth = 0.6) +
+  geom_linerange(aes(xmin = 0, xmax = estimate),
+                 linewidth = 0.4, alpha = 0.5, color = "grey50") +
+  geom_point(aes(alpha = sig_level, size = sig_level), color = "black", stroke = 0.4) +
+  scale_alpha_manual(values = c("FDR < 0.05" = 1.0, "FDR < 0.1" = 0.65, "ns" = 0.3),
+                     name = "Significance (BH-FDR)") +
+  scale_size_manual(values = c("FDR < 0.05" = 4.5, "FDR < 0.1" = 3.2, "ns" = 2.2),
+                    name = "Significance (BH-FDR)") +
+  scale_fill_manual(values = group_colors, name = "Biological group") +
+  scale_shape_manual(values = c("BetaGal" = 23, "ICC" = 21, "LiveCell" = 24), name = "Modality") +
+  guides(
+    fill  = guide_legend(override.aes = list(shape = 21, color = "black",
+                                             stroke = 0.4, size = 4)),
+    shape = guide_legend(override.aes = list(fill = "grey60", color = "black",
+                                             stroke = 0.4))
+  ) +
+  labs(
+    title = "PD modification of age trajectory — category level",
+    x     = "Interaction effect size\n(PD aging rate − HT aging rate)",
+    y     = ""
+  ) +
+  coord_cartesian(clip = "off") +
+  annotation_custom(
+    grob = segmentsGrob(
+      x0 = unit(0.5,  "npc"), x1 = unit(0.03, "npc"),
+      y0 = unit(1.05, "npc"), y1 = unit(1.05, "npc"),
+      arrow = arrow(length = unit(0.28, "cm"), type = "open"),
+      gp    = gpar(lwd = 2, col = "grey20")
+    )
+  ) +
+  annotation_custom(
+    grob = segmentsGrob(
+      x0 = unit(0.5,  "npc"), x1 = unit(0.97, "npc"),
+      y0 = unit(1.05, "npc"), y1 = unit(1.05, "npc"),
+      arrow = arrow(length = unit(0.28, "cm"), type = "open"),
+      gp    = gpar(lwd = 2, col = "grey20")
+    )
+  ) +
+  annotation_custom(
+    grob = textGrob(
+      "PD reduces age-related change",
+      x = unit(0.03, "npc"), y = unit(1.11, "npc"),
+      just = "left",
+      gp   = gpar(fontsize = 9, col = "grey20", fontface = "italic")
+    )
+  ) +
+  annotation_custom(
+    grob = textGrob(
+      "PD increases age-related change",
+      x = unit(0.97, "npc"), y = unit(1.11, "npc"),
+      just = "right",
+      gp   = gpar(fontsize = 9, col = "grey20", fontface = "italic")
+    )
+  ) +
+  theme(
+    axis.text.y     = element_text(size = 9),
+    legend.position = "right",
+    plot.margin = margin(20, 25, 15, 25),
+    plot.title  = element_text(margin = margin(t = 30, b = 30), hjust = 0.5)
+  )
+
+p_cat_interaction_styled
+```
+
+
+## SECTION 6 — Export
+
+*Create output folders and define figure-saving helpers.*
+
+```{r export-setup}
+dir.create("processed_data/figures/PDF", recursive = TRUE, showWarnings = FALSE)
+dir.create("processed_data/figures/PNG", recursive = TRUE, showWarnings = FALSE)
+dir.create("processed_data/results", recursive = TRUE, showWarnings = FALSE)
+
+save_plot <- function(plot, name, width, height) {
+  ggsave(paste0("processed_data/figures/PDF/", name, ".pdf"),
+         plot = plot, width = width, height = height, units = "in")
+  ggsave(paste0("processed_data/figures/PNG/", name, ".png"),
+         plot = plot, width = width, height = height, dpi = 300, units = "in")
+  cat(sprintf('\n\n![](%s)\n\n', paste0("processed_data/figures/PNG/", name, ".png")))
+  message("Saved: ", name)
+}
+
+save_base_plot <- function(expr, name, width, height) {
+  pdf(paste0("processed_data/figures/PDF/", name, ".pdf"), width = width, height = height)
+  expr
+  dev.off()
+  png(paste0("processed_data/figures/PNG/", name, ".png"),
+      width = width, height = height, units = "in", res = 300)
+  expr
+  dev.off()
+  message("Saved: ", name)
+}
+```
+
+
+*Save manuscript panels and export statistics tables as CSV.*
+
+```{r export-figures, results = 'asis'}
+save_plot(p_scatter, "Fig5_b", width = 6, height = 5)
+save_plot(p_scatter_sig, "Fig5_b_sig", width = 6, height = 5)
+
+save_plot(p_cat_scatter, "Fig5_b_2", width = 6, height = 4)
+save_plot(p_cat_scatter_sig, "Fig5_b_2_sig", width = 6, height = 4)
+
+save_plot(p_cat_interaction_styled, "Fig5_d", width = 7, height = 5)
+
+write.csv(feature_summary,      "processed_data/results/ASC_feature_summary.csv",       row.names = FALSE)
+write.csv(cat_results,          "processed_data/results/ASC_category_results.csv",      row.names = FALSE)
+write.csv(feature_consistency,  "processed_data/results/ASC_cross_line_consistency.csv", row.names = FALSE)
+write.csv(feature_age_tests,    "processed_data/results/ASC_per_line_aging_tests.csv",  row.names = FALSE)
+write.csv(feature_category,     "processed_data/results/ASC_feature_category_table.csv", row.names = FALSE)
+
+message("All exports complete.")
+```

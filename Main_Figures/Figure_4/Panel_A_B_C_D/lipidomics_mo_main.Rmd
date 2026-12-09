@@ -1,0 +1,1121 @@
+---
+title: "Figure 4 (panels A, B, C, D) — Lipidomics subclass limma heatmap and WGCNA lipid co-expression modules with hub lipids in young vs aged midbrain organoids"
+author: "Cora, Virginia (MERLN)"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+*Set global chunk options and create the output folders.*
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+dir.create("processed_data", showWarnings = FALSE)
+for (sub in c("datasets", "figures", "results")) dir.create(file.path("processed_data", sub), showWarnings = FALSE)
+```
+
+## DATA PREPARATION (from Lipidomics.Rmd)
+
+*Create the output folders for datasets, figures and results.*
+
+```{r create-folder}
+for (f in file.path("processed_data", c("datasets", "figures", "results")))
+  dir.create(f, recursive = TRUE, showWarnings = FALSE)
+```
+
+
+*Load the required packages.*
+
+```{r packages}
+library(dplyr); library(tidyr); library(stringr); library(tibble)
+library(ggplot2); library(patchwork)
+library(ComplexHeatmap); library(circlize); library(RColorBrewer); library(grid)
+library(colorspace); library(limma)
+```
+
+
+*Read the lipid table and sample sheet, rename samples and drop unused columns.*
+
+```{r load data}
+input_file <- "raw_data/Lipid_IDs.csv"
+meta_file <- "raw_data/Sample_ID.csv"
+
+raw <- read.csv2(input_file, check.names = F)
+meta <- read.csv2(meta_file, check.names = F, fileEncoding = "UTF-8-BOM")
+
+
+sample_cols <- meta$Sample_name
+sample_cols_noQC <- sample_cols[!sample_cols %in% c("QC_B", "QC_M", "QC_E")]
+
+colnames(raw)[match(meta$Sample_ID, colnames(raw))] <- sample_cols
+
+drop_cols <- c(
+  "lib m/z", "exact mass", "ppm", "avg RT", "min RT", "max RT",
+  "ident count", "QC Lipid", "AGED", "OLD", "Young", 
+  "QC Lipid_avg", "AGED_avg", "OLD_avg", "Young_avg", 
+  "QC Lipid_sd", "AGED_sd", "OLD_sd", "Young_sd",
+  "Comment", "Polarity"
+)
+
+raw <- raw[, !(colnames(raw) %in% drop_cols)]
+
+raw <- raw %>%
+  mutate(
+    new_name = if_else(
+      str_detect(name, "^[A-Za-z]"),         
+      name,                                 
+      str_c(`subclass-abbreviation`, name, sep = " ")
+    ),
+    full_name = apply(raw[, 1:14], 1, function(x)
+      paste(na.omit(x), collapse = "_")
+    )
+  )
+
+raw[, sample_cols] <- lapply(raw[, sample_cols], as.numeric)
+```
+
+
+*Remove QC samples and lipids detected in fewer than 35% of samples.*
+
+```{r basic fitering}
+n_samples <- length(sample_cols_noQC)
+threshold <- 0.35 * n_samples
+
+raw_noQC <- raw %>%
+  select(-c("QC_B", "QC_M", "QC_E"))
+
+nonzero_counts <- rowSums(raw_noQC[, sample_cols_noQC] != 0, na.rm = TRUE)
+
+raw_filtered <- raw_noQC[nonzero_counts >= threshold, ]
+
+cat("Kept", nrow(raw_filtered), "lipids out of", nrow(raw_noQC),
+    "(", round(100 * nrow(raw_filtered)/nrow(raw_noQC), 1), "%)\n")
+```
+
+
+*Reshape to long format, annotate line, passage and batch, and save.*
+
+```{r reshape the data and metadata annotation}
+raw_long <- raw_filtered %>%
+  mutate(new_name = make.unique(new_name)) %>%
+  pivot_longer(
+    cols = all_of(sample_cols_noQC),           
+    names_to = "Sample_ID",               
+    values_to = "Intensity"              
+  )
+  
+
+annotate_metadata <- function(df) {
+  df %>%
+    mutate(
+      Line = case_when(
+        str_detect(Sample_ID, "A13") ~ "A13",
+        str_detect(Sample_ID, "338") ~ "338",
+        str_detect(Sample_ID, "GC") ~ "GC",
+        str_detect(Sample_ID, "MUT") ~ "MUT"
+      ),
+      Treatment = case_when(
+        str_detect(Sample_ID, "Y") ~ "YOUNG",
+        str_detect(Sample_ID, "O") ~ "AGED"
+      ),
+      Batch = case_when(
+        str_detect(Sample_ID, "B1") ~ "B1",
+        str_detect(Sample_ID, "B2") ~ "B2",
+        str_detect(Sample_ID, "B3") ~ "B3"
+      ),
+      Sample_Type_split = case_when(
+        str_detect(Sample_ID, "A13") ~ "HT",
+        str_detect(Sample_ID, "338") ~ "PD",
+        str_detect(Sample_ID, "GC") ~ "T4 GC",
+        str_detect(Sample_ID, "MUT") ~ "T4 MUT"
+      ),
+      Sample_Type = case_when(
+        str_detect(Sample_ID, "A13") ~ "HT",
+        str_detect(Sample_ID, "338") ~ "PD",
+        str_detect(Sample_ID, "GC") ~ "HT",
+        str_detect(Sample_ID, "MUT") ~ "PD"
+      ),
+      Condition = paste(Sample_Type, Treatment),
+      Condition_split = paste(Sample_Type_split, Treatment),
+      Condition_split_new = case_when(
+        Condition_split == "T4 MUT YOUNG" ~ "PD YOUNG",
+        Condition_split == "T4 MUT AGED" ~ "PD AGED",
+        TRUE ~ Condition_split
+      ),
+      Condition_split_GC = case_when(
+        Condition_split_new == "T4 MUT YOUNG" ~ "PD YOUNG",
+        Condition_split_new == "T4 MUT AGED" ~ "PD AGED",
+        Condition_split_new == "T4 GC YOUNG" ~ "GC YOUNG",
+        Condition_split_new == "T4 GC AGED" ~ "GC AGED",
+        TRUE ~ Condition_split_new
+      ),
+      Sample_ID_long = paste(Condition_split, Batch, sep = " ")
+    )
+}
+
+set_factor_levels <- function(df) {
+  df %>%
+    mutate(
+      Sample_ID = factor(Sample_ID, levels = c(
+  "A13_Y_B1", "A13_Y_B2", "A13_Y_B3",
+  "A13_O_B1", "A13_O_B2", "A13_O_B3",
+  "338_Y_B1", "338_Y_B2", "338_Y_B3",
+  "338_O_B1", "338_O_B2", "338_O_B3",
+  "T4GC_Y_B1", "T4GC_Y_B2", "T4GC_Y_B3",
+  "T4GC_O_B1", "T4GC_O_B2", "T4GC_O_B3",
+  "T4MUT_Y_B1", "T4MUT_Y_B2", "T4MUT_Y_B3",
+  "T4MUT_O_B1", "T4MUT_O_B2", "T4MUT_O_B3"
+)),
+      Condition = factor(Condition, levels = c("HT YOUNG", "HT AGED", "PD YOUNG", "PD AGED")),
+      Condition_split = factor(Condition_split, levels = c("HT YOUNG", "HT AGED", "T4 GC YOUNG", "T4 GC AGED", "T4 MUT YOUNG", "T4 MUT AGED", "PD YOUNG", "PD AGED")),
+      Sample_Type = factor(Sample_Type, levels = c("HT", "PD")),
+      Sample_Type_split = factor(Sample_Type_split, levels = c("HT", "T4 GC", "T4 MUT", "PD")),
+      Treatment = factor(Treatment, levels = c("YOUNG", "AGED")),
+      Condition_split_GC = factor(Condition_split_GC, levels = c(
+      "HT YOUNG", "HT AGED", "GC YOUNG", "GC AGED", "PD YOUNG", "PD AGED")),
+      Condition_split_new = factor(Condition_split_new, levels = c(
+      "HT YOUNG", "HT AGED", "T4 GC YOUNG", "T4 GC AGED", "PD YOUNG", "PD AGED"
+     ))
+  )  
+}
+
+raw_long <- annotate_metadata(raw_long)
+raw_long <- set_factor_levels(raw_long)
+names(raw_long) <- make.names(names(raw_long))
+
+cond_levels_4lines <- c(
+  "HT YOUNG", "HT AGED",
+  "T4 GC YOUNG", "T4 GC AGED",
+  "T4 MUT YOUNG", "T4 MUT AGED",
+  "PD YOUNG", "PD AGED"
+)
+
+write.csv(raw_long, "processed_data/datasets/lipidomics_ann.csv")
+```
+
+
+## PART 1 — Abundance figure
+
+*Fig4 a — subclass heatmap: z-scored log2 totals per sample (columns ordered by condition); limma AGED–YOUNG per line drives the right Up/Down/ns strip, category colours on the left.*
+
+```{r section2-limma-prep}
+
+df_subclass <- raw_long %>%
+  mutate(
+    Intensity               = as.numeric(Intensity),
+    subclass.abbreviation = str_squish(trimws(subclass.abbreviation))
+  ) %>%
+  group_by(Sample_ID, subclass.abbreviation) %>%
+  summarise(total_raw = sum(Intensity, na.rm = TRUE), .groups = "drop") %>%
+  mutate(total_log = log2(total_raw + 1)) %>%
+  pivot_wider(
+    id_cols     = Sample_ID,
+    names_from  = subclass.abbreviation,
+    values_from = total_log,
+    values_fill = 0
+  ) %>%
+  column_to_rownames("Sample_ID") %>%
+  as.data.frame()
+
+df_subclass_ann <- df_subclass %>%
+  mutate(Sample_ID = rownames(.))
+df_subclass_ann <- annotate_metadata(df_subclass_ann)
+df_subclass_ann <- set_factor_levels(df_subclass_ann)
+
+condition_col <- "Condition_split"
+sample_id_col <- "Sample_ID_long"
+
+feature_cols <- names(df_subclass_ann)[
+  vapply(df_subclass_ann, is.numeric, logical(1))
+]
+feature_cols <- setdiff(feature_cols, c(condition_col, sample_id_col))
+
+expr <- t(as.matrix(df_subclass_ann[, feature_cols, drop = FALSE]))
+rownames(expr) <- feature_cols
+colnames(expr) <- make.unique(df_subclass_ann[[sample_id_col]])
+
+if (any(!is.finite(expr))) {
+  for (j in seq_len(ncol(expr))) {
+    cj  <- expr[, j]
+    med <- median(cj[is.finite(cj)], na.rm = TRUE)
+    cj[!is.finite(cj)] <- med
+    expr[, j] <- cj
+  }
+}
+
+cond_raw  <- factor(df_subclass_ann[[condition_col]])
+cond_safe <- factor(make.names(cond_raw), levels = make.names(levels(cond_raw)))
+design    <- model.matrix(~ 0 + cond_safe)
+colnames(design) <- levels(cond_safe)
+
+comparisons <- c(
+  "HT AGED - HT YOUNG",
+  "T4 GC AGED - T4 GC YOUNG",
+  "T4 MUT AGED - T4 MUT YOUNG",
+  "PD AGED - PD YOUNG"
+)
+
+lev_raw  <- levels(cond_raw)
+lev_safe <- levels(cond_safe)
+to_safe  <- function(x) {
+  for (k in order(nchar(lev_raw), decreasing = TRUE)) {
+    x <- gsub(lev_raw[k], lev_safe[k], x, fixed = TRUE)
+  }
+  x
+}
+contrasts_safe <- vapply(comparisons, to_safe, character(1))
+contrast.mat   <- makeContrasts(contrasts = contrasts_safe, levels = design)
+
+fit  <- lmFit(expr, design)
+fit2 <- eBayes(contrasts.fit(fit, contrast.mat))
+
+res_list <- lapply(seq_len(ncol(contrast.mat)), function(i) {
+  topTable(fit2, coef = i, number = Inf) %>%
+    rownames_to_column("Subclass") %>%
+    mutate(contrast = comparisons[i], .before = 1)
+})
+names(res_list) <- comparisons
+res_subclass <- bind_rows(res_list)
+
+for (comp in comparisons) {
+  cat("\n=====", comp, "=====\n")
+  print(res_subclass %>%
+          filter(contrast == comp) %>%
+          arrange(adj.P.Val) %>%
+          slice_head(n = 10) %>%
+          select(Subclass, logFC, AveExpr, t, adj.P.Val))
+}
+
+write.csv(res_subclass, "processed_data/results/limma_subclass_4pairwise.csv", row.names = FALSE)
+```
+
+
+*Draw the z-scored subclass heatmap with category and limma annotations.*
+
+```{r section2-heatmap, fig.width=12, fig.height=8}
+
+sample_order <- df_subclass_ann %>%
+  arrange(Condition_split, Sample_ID_long) %>%
+  pull(Sample_ID_long) %>%
+  make.unique()
+
+expr_ordered <- expr[, sample_order, drop = FALSE]
+expr_z       <- t(scale(t(expr_ordered)))
+
+condition_colors_split <- c(
+  "HT YOUNG"      = "#b9d987",
+  "HT AGED"       = "#1B7837",
+  "T4 GC YOUNG"   = "lightpink",
+  "T4 GC AGED"    = "orchid4",
+  "T4 MUT YOUNG"  = "#aecde8",
+  "T4 MUT AGED"   = "#2166AC",
+  "PD YOUNG"      = "#aecde8",
+  "PD AGED"       = "#2166AC"
+)
+
+cond_vec <- df_subclass_ann %>%
+  arrange(Condition_split, Sample_ID_long) %>%
+  pull(Condition_split) %>%
+  factor(levels = cond_levels_4lines)
+names(cond_vec) <- sample_order
+
+col_annotation <- HeatmapAnnotation(
+  Condition = cond_vec,
+  col = list(Condition = condition_colors_split),
+  annotation_name_side = "left",
+  annotation_name_gp   = gpar(fontsize = 7),
+  annotation_legend_param = list(
+    title     = "Condition",
+    title_gp  = gpar(fontsize = 8),
+    labels_gp = gpar(fontsize = 6)
+  )
+)
+
+my_cat_cols <- c(
+  "Glycerophospholipids" = "#E41A1C",
+  "Glycerolipids"        = "#377EB8",
+  "Sphingolipids"        = "#4DAF4A",
+  "Sterol Lipids"        = "#984EA3",
+  "Fatty Acyls"          = "#FF7F00",
+  "Prenol Lipids"        = "#A65628",
+  "Polyketides"          = "#F781BF"
+)
+
+lipid_meta <- raw_long %>%
+  select(category,  subclass.abbreviation) %>%
+  distinct()
+
+lipid_meta_aligned <- lipid_meta %>%
+  filter(subclass.abbreviation %in% rownames(expr_z)) %>%
+  arrange(match(subclass.abbreviation, rownames(expr_z)))
+
+stopifnot(identical(lipid_meta_aligned$subclass.abbreviation,
+                    rownames(expr_z)))
+
+row_cat <- factor(lipid_meta_aligned$category, levels = names(my_cat_cols))
+
+row_ha_cat <- rowAnnotation(
+  Category = row_cat,
+  col = list(Category = my_cat_cols),
+  gp = gpar(col = NA),
+  width = unit(1.5, "mm"),
+  show_annotation_name = FALSE,
+  annotation_legend_param = list(
+    Category = list(
+      title     = "Category",
+      title_gp  = gpar(fontsize = 8),
+      labels_gp = gpar(fontsize = 6)
+    )
+  )
+)
+
+fdr_thr <- 0.05
+
+sig_matrix <- res_subclass %>%
+  mutate(
+    direction = case_when(
+      adj.P.Val < fdr_thr & logFC > 0 ~ "Up",
+      adj.P.Val < fdr_thr & logFC < 0 ~ "Down",
+      TRUE ~ "ns"
+    )
+  ) %>%
+  select(Subclass, contrast, direction) %>%
+  pivot_wider(
+    names_from  = contrast,
+    values_from = direction,
+    values_fill = "ns"
+  ) %>%
+  filter(Subclass %in% rownames(expr_z)) %>%
+  arrange(match(Subclass, rownames(expr_z))) %>%
+  column_to_rownames("Subclass")
+
+colnames(sig_matrix) <- c("HT", "T4 GC", "T4 MUT", "PD")
+
+sig_cols <- c("Up" = "#d7191c", "Down" = "#2c7bb6", "ns" = "grey88")
+
+row_ha_sig <- rowAnnotation(
+  df  = sig_matrix,
+  col = list(
+    HT       = sig_cols,
+    "T4 GC"  = sig_cols,
+    "T4 MUT" = sig_cols,
+    PD       = sig_cols
+  ),
+  gp = gpar(col = "white"),
+  width = unit(10, "mm"),
+  annotation_name_gp  = gpar(fontsize = 6),
+  annotation_name_rot = 45,
+  annotation_legend_param = list(
+    HT = list(
+      title     = "AGED vs YOUNG\n(limma FDR < 0.05)",
+      title_gp  = gpar(fontsize = 7),
+      labels_gp = gpar(fontsize = 6),
+      at        = c("Up", "Down", "ns"),
+      labels    = c("Up", "Down", "ns")
+    )
+  ),
+  show_legend = c(TRUE, FALSE, FALSE, FALSE)
+)
+
+col_fun <- colorRamp2(
+  c(-2, -1, 0, 1, 2),
+  rev(colorRampPalette(brewer.pal(11, "RdBu"))(5))
+)
+
+ht_subclass <- Heatmap(
+  expr_z,
+  name = "Z-score",
+  col  = col_fun,
+
+  row_split          = row_cat,
+  cluster_rows       = TRUE,
+  cluster_row_slices = FALSE,
+  show_row_dend      = FALSE,
+  row_title_rot      = 0,
+  row_title_gp       = gpar(fontsize = 8, fontface = "bold"),
+  row_title_side     = "left",
+  show_row_names     = TRUE,
+  row_names_gp       = gpar(fontsize = 6),
+
+  cluster_columns    = FALSE,
+  column_split       = cond_vec[colnames(expr_z)],
+  column_title_gp    = gpar(fontsize = 7, fontface = "bold"),
+  column_title_rot   = 45,
+  show_column_names  = TRUE,
+  column_names_gp    = gpar(fontsize = 6),
+  column_names_rot   = 45,
+
+  left_annotation    = row_ha_cat,
+  top_annotation     = col_annotation,
+  right_annotation   = row_ha_sig,
+
+  heatmap_legend_param = list(
+    title         = "Z-score",
+    at            = c(-2, -1, 0, 1, 2),
+    direction     = "vertical",
+    title_gp      = gpar(fontsize = 8),
+    labels_gp     = gpar(fontsize = 6),
+    legend_height = unit(3, "cm")
+  ),
+
+  border     = NA,
+  use_raster = FALSE
+)
+
+draw(ht_subclass,
+     heatmap_legend_side    = "right",
+     annotation_legend_side = "right")
+
+pdf("processed_data/figures/Fig4_a.pdf", width = 12, height = 8)
+draw(ht_subclass,
+     heatmap_legend_side    = "right",
+     annotation_legend_side = "right")
+dev.off()
+
+cat("Heatmap   → Graphs/Fig4_a.pdf\n")
+cat("Limma CSV → Statistic/limma_subclass_4pairwise.csv\n")
+```
+
+
+## PART 2 — WGCNA co-expression (Fig4 b, c, d)
+
+### Shared helpers (palettes + p-value label for the WGCNA figures)
+
+*Define the p-value label, palettes and lipid-class colours shared by WGCNA figures.*
+
+```{r shared-helpers}
+p_label <- function(p) {
+  dplyr::case_when(
+    is.na(p)  ~ NA_character_,
+    p < 0.001 ~ "P < 0.001",
+    p <= 0.2  ~ paste0("P=", formatC(round(p, 3), format = "f", digits = 3)),
+    TRUE      ~ "ns"
+  )
+}
+sns_220_20 <- diverging_hcl(n = 50, h = c(220, 20), c = 100, l = c(40, 95))
+condition_colors <- c(
+  "HT_Y" = "#b9d987", "HT_O" = "#1B7837",
+  "T4GC_Y" = "lightpink", "T4GC_O" = "orchid4",
+  "T4MUT_Y" = "#aecde8", "T4MUT_O" = "#2166AC",
+  "PD_Y" = "#aecde8", "PD_O" = "#2166AC"
+)
+condition_order <- names(condition_colors)
+base_palette <- c(
+  "Fatty esters" = "#5F4690", "Diradylglycerols" = "#365B93",
+  "Monoradylglycerols" = "#227699", "Triradylglycerols" = "#339BA2",
+  "Glycerophosphocholines" = "#259781", "Glycerophosphoethanolamines" = "#148753",
+  "Glycerophosphoglycerols" = "#51A14C", "Glycerophosphoinositols" = "#2CB11B",
+  "Glycerophosphoserines" = "#94AE36", "Acidic glycosphingolipids" = "#E79406",
+  "Ceramides" = "#DE770B", "Neutral glycosphingolipids" = "#D15C2E",
+  "Phosphosphingolipids" = "#B9464D", "Sphingoid bases" = "#97356B",
+  "Quinones and hydroquinones" = "#666666", "Sterols" = "#B25D91"
+)
+```
+
+*Build the WGCNA expression matrix (df_wgcna) and sample traits from raw_long.*
+
+```{r wgcna-matrix}
+library(WGCNA)
+
+options(stringsAsFactors = FALSE)
+enableWGCNAThreads()
+
+df_wide <- raw_long %>%
+  mutate(
+    Intensity = as.numeric(Intensity),
+    new_name  = str_remove(new_name, "\\.\\d+$")
+  ) %>%
+  group_by(Sample_ID, new_name) %>%
+  summarise(total_raw = sum(Intensity, na.rm = TRUE), .groups = "drop") %>%
+  mutate(expr_log = log2(total_raw + 1)) %>%
+  pivot_wider(id_cols = Sample_ID, names_from = new_name,
+              values_from = expr_log, values_fill = 0)
+
+df_wgcna <- as.data.frame(df_wide, check.names = FALSE)
+rownames(df_wgcna) <- df_wgcna$Sample_ID
+df_wgcna$Sample_ID <- NULL
+
+sample_ids <- rownames(df_wgcna)
+
+sampleTraits <- data.frame(
+  Sample_ID = sample_ids,
+  row.names = sample_ids
+) %>%
+  mutate(
+    Line = case_when(
+      str_detect(Sample_ID, "A13")   ~ "HT",
+      str_detect(Sample_ID, "338")   ~ "PD",
+      str_detect(Sample_ID, "T4GC")  ~ "T4GC",
+      str_detect(Sample_ID, "T4MUT") ~ "T4MUT"
+    ),
+    Treatment = if_else(str_detect(Sample_ID, "_Y_"), "YOUNG", "AGED"),
+    Aging     = if_else(Treatment == "AGED", 1L, 0L),
+    HT        = if_else(Line == "HT",    1L, 0L),
+    PD        = if_else(Line == "PD",    1L, 0L),
+    T4GC      = if_else(Line == "T4GC",  1L, 0L),
+    T4MUT     = if_else(Line == "T4MUT", 1L, 0L)
+  ) %>%
+  select(-Sample_ID)
+
+stopifnot(identical(rownames(df_wgcna), rownames(sampleTraits)))
+cat("Matrix:", nrow(df_wgcna), "samples ×", ncol(df_wgcna), "lipids\n")
+```
+
+*Soft-threshold power selection for the network.*
+
+```{r wgcna-power, fig.width=8, fig.height=4}
+powers <- c(1:10, 12, 14, 16, 18, 20)
+
+sft <- pickSoftThreshold(
+  df_wgcna,
+  powerVector      = powers,
+  networkType      = "signed",
+  verbose          = 0,
+  corFnc           = "bicor"
+)
+
+softPower <- 6
+
+cat("Auto-estimated power:", sft$powerEstimate,
+    " | Using power:", softPower, "\n")
+
+par(mfrow = c(1, 2))
+plot(sft$fitIndices[, 1],
+     -sign(sft$fitIndices[, 3]) * sft$fitIndices[, 2],
+     xlab = "Soft threshold (power)", ylab = "Scale-free topology R²",
+     main = "Scale-free fit", type = "b", pch = 19, cex = 0.7)
+abline(h = 0.80, col = "red",    lty = 2)
+abline(v = softPower, col = "blue", lty = 3)
+plot(sft$fitIndices[, 1], sft$fitIndices[, 5],
+     xlab = "Soft threshold (power)", ylab = "Mean connectivity",
+     main = "Mean connectivity", type = "b", pch = 19, cex = 0.7)
+abline(v = softPower, col = "blue", lty = 3)
+par(mfrow = c(1, 1))
+```
+
+
+*Build the signed co-expression network and modules (blockwiseModules).*
+
+```{r wgcna-network}
+net <- blockwiseModules(
+  df_wgcna,
+  power              = softPower,
+  networkType        = "signed",
+  TOMType            = "signed",
+  minModuleSize      = 10,
+  deepSplit          = 4,
+  reassignThreshold  = 0,
+  mergeCutHeight     = 0.25,
+  numericLabels      = TRUE,
+  pamRespectsDendro  = FALSE,
+  saveTOMs           = FALSE,
+  corType            = "bicor",
+  verbose            = 0
+)
+
+moduleLabels <- net$colors
+names(moduleLabels) <- colnames(df_wgcna)
+
+moduleColors <- labels2colors(moduleLabels)
+names(moduleColors) <- names(moduleLabels)
+
+cat("Modules found:\n"); print(table(moduleColors))
+
+plotDendroAndColors(
+  net$dendrograms[[1]],
+  moduleColors[net$blockGenes[[1]]],
+  "Module colors",
+  dendroLabels = FALSE,
+  hang = 0.03
+)
+```
+
+
+*Fig4 b — combined module–trait heatmap: per module lm(ME ~ Line × Aging); left = aging β (averaged over lines) with its BH-adjusted P, right = line×aging interaction as −log10(BH P).*
+
+```{r fig4c-combined-module-heatmap, fig.width=12/2.54, fig.height=16/2.54}
+
+MEs <- orderMEs(net$MEs)
+stopifnot(identical(rownames(MEs), rownames(sampleTraits)))
+
+module_names <- colnames(MEs)
+module_names <- setdiff(module_names, "ME0")
+
+p_label <- function(p) {
+  dplyr::case_when(
+    is.na(p)  ~ NA_character_,
+    p < 0.001 ~ "P < 0.001",
+    p <= 0.2  ~ paste0("P=", formatC(round(p, 3), format = "f", digits = 3)),
+    TRUE      ~ "ns"
+  )
+}
+
+beta_vec <- numeric(length(module_names))
+pval_aging <- numeric(length(module_names))
+pval_interaction <- numeric(length(module_names))
+
+for (i in seq_along(module_names)) {
+
+  me_name <- module_names[i]
+
+  fit <- lm(MEs[[me_name]] ~ sampleTraits$Line * sampleTraits$Aging,
+            contrasts = list("sampleTraits$Line" = "contr.sum"))
+
+  sm <- summary(fit)
+  av <- anova(fit)
+
+  beta_vec[i] <- sm$coefficients["sampleTraits$Aging", "Estimate"]
+  pval_aging[i] <- sm$coefficients["sampleTraits$Aging", "Pr(>|t|)"]
+
+  pval_interaction[i] <- av["sampleTraits$Line:sampleTraits$Aging", "Pr(>F)"]
+}
+
+padj_aging <- p.adjust(pval_aging, method = "BH")
+padj_interaction <- p.adjust(pval_interaction, method = "BH")
+
+write.csv(data.frame(Module = module_names, Aging_beta = beta_vec, Aging_p = pval_aging,
+                     Aging_p_adj = padj_aging, Interaction_p = pval_interaction,
+                     Interaction_p_adj = padj_interaction),
+          "processed_data/results/Fig4_b_module_models.csv", row.names = FALSE)
+
+aging_mat <- matrix(
+  beta_vec,
+  ncol = 1,
+  dimnames = list(module_names,
+                  "Aging β\n(adj. Line)")
+)
+
+aging_text <- matrix(
+  paste0(
+    sprintf("%.2f", beta_vec),
+    "\n",
+    p_label(padj_aging)
+  ),
+  nrow = length(module_names),
+  dimnames = dimnames(aging_mat)
+)
+
+sns_220_20 <- diverging_hcl(
+  n = 50,
+  h = c(220, 20),
+  c = 100,
+  l = c(40, 95)
+)
+
+max_abs_beta <- max(abs(beta_vec), na.rm = TRUE)
+zlim_beta <- c(-max_abs_beta, max_abs_beta)
+
+interaction_mat <- matrix(
+  -log10(padj_interaction),
+  ncol = 1,
+  dimnames = list(module_names,
+                  "Line × Aging\n(-log10 FDR)")
+)
+
+interaction_text <- matrix(
+  p_label(padj_interaction),
+  nrow = length(module_names),
+  dimnames = dimnames(interaction_mat)
+)
+
+interaction_palette <- sequential_hcl(
+  n = 50,
+  h = 280,
+  c = c(0, 100),
+  l = c(95, 35)
+)
+
+zlim_interaction <- c(0, max(interaction_mat, na.rm = TRUE))
+
+
+module_cols <- WGCNA::labels2colors(as.integer(gsub("^ME", "", module_names)))
+
+row_ha <- rowAnnotation(
+  Module = module_names,
+  col    = list(Module = setNames(module_cols, module_names)),
+  show_annotation_name = FALSE, show_legend = FALSE,
+  simple_anno_size = grid::unit(3, "mm")
+)
+
+col_aging <- circlize::colorRamp2(c(-max_abs_beta, 0, max_abs_beta),
+                                  c("#2166AC", "#F7F7F7", "#B2182B"))
+col_inter <- circlize::colorRamp2(c(0, max(interaction_mat, na.rm = TRUE)),
+                                  c("#F7F7F7", "#6A51A3"))
+
+ht_aging <- Heatmap(
+  aging_mat, name = "Aging beta", col = col_aging,
+  cluster_rows = TRUE, cluster_columns = FALSE,
+  show_row_dend = TRUE, row_dend_side = "left",
+  left_annotation = row_ha, row_names_side = "left",
+  column_title = "Aging",
+  cell_fun = function(j, i, x, y, w, h, fill)
+    grid::grid.text(aging_text[i, j], x, y, gp = grid::gpar(fontsize = 6)),
+  heatmap_legend_param = list(title = "Aging beta")
+)
+
+ht_inter <- Heatmap(
+  interaction_mat, name = "Line x Aging", col = col_inter,
+  cluster_rows = FALSE, cluster_columns = FALSE, show_row_names = FALSE,
+  column_title = "Line x Aging",
+  cell_fun = function(j, i, x, y, w, h, fill)
+    grid::grid.text(interaction_text[i, j], x, y, gp = grid::gpar(fontsize = 6)),
+  heatmap_legend_param = list(title = "-log10 FDR")
+)
+
+ht_combined <- ht_aging + ht_inter
+
+pdf("processed_data/figures/Fig4_b.pdf", width = 12 / 2.54, height = 16 / 2.54)
+draw(ht_combined, heatmap_legend_side = "right", annotation_legend_side = "right")
+dev.off()
+draw(ht_combined, heatmap_legend_side = "right", annotation_legend_side = "right")
+```
+
+
+*Fig4 c/d — lipid-class composition per module (stacked bar) + top-10 hub lipids by |kME| for the turquoise & brown modules (bar version written as Fig4_d_top10_kME.pdf; lollipop version = Fig4_c, next chunk).*
+
+```{r module-stackbar-top10, fig.width=20/2.54, fig.height=14/2.54}
+
+metadata <- raw_long %>%
+  dplyr::select(Sample_ID, Treatment) %>%
+  dplyr::distinct()
+
+metadata <- metadata[match(rownames(df_wgcna), metadata$Sample_ID), ]
+
+head(metadata)
+
+MEs_color <- moduleEigengenes(df_wgcna, colors = moduleColors)$eigengenes
+MEs_color <- orderMEs(MEs_color)
+
+nSamples_kME <- nrow(df_wgcna)
+
+kME <- cor(df_wgcna, MEs_color, use = "p")
+
+
+expr_lipid   <- t(as.matrix(df_wgcna))
+traits_lipid <- data.frame(
+  Line      = factor(sampleTraits$Line,      levels = c("HT", "PD", "T4GC", "T4MUT")),
+  Treatment = factor(sampleTraits$Treatment, levels = c("YOUNG", "AGED")),
+  row.names = rownames(sampleTraits)
+)
+stopifnot(identical(colnames(expr_lipid), rownames(traits_lipid)))
+
+design_lipid <- model.matrix(~ Line + Treatment, data = traits_lipid)
+fit_lipid    <- limma::eBayes(limma::lmFit(expr_lipid, design_lipid))
+de_lipid     <- limma::topTable(fit_lipid, coef = "TreatmentAGED",
+                                number = Inf, sort.by = "none")
+de_lipid <- data.frame(
+  lipid    = rownames(de_lipid),
+  log2FC   = de_lipid$logFC,
+  FC_t     = de_lipid$t,
+  FC_p_raw = de_lipid$P.Value,
+  FC_p_adj = de_lipid$adj.P.Val,
+  stringsAsFactors = FALSE
+)
+write.csv(de_lipid, "processed_data/results/limma_lipid_AGEDvsYOUNG.csv",
+          row.names = FALSE)
+cat("Per-lipid AGED vs YOUNG limma table saved:",
+    sum(de_lipid$FC_p_adj < 0.05), "of", nrow(de_lipid), "lipids at BH < 0.05\n")
+
+
+top_n_lipids <- function(mod_col, n = 10) {
+
+  me_col   <- paste0("ME", mod_col)
+  mod_lips <- names(moduleColors)[moduleColors == mod_col]
+
+  if (length(mod_lips) == 0 || !me_col %in% colnames(kME)) {
+    warning("Module '", mod_col, "' not found.")
+    return(data.frame())
+  }
+
+  kme_vals_all <- kME[mod_lips, me_col]
+  kme_p_all    <- corPvalueStudent(kme_vals_all, nSamples_kME)
+  kme_padj_all <- p.adjust(kme_p_all, method = "BH")
+
+  df_all <- data.frame(
+    lipid      = mod_lips,
+    kME        = kme_vals_all,
+    abs_kME    = abs(kme_vals_all),
+    kME_p_raw  = kme_p_all,
+    kME_p_adj  = kme_padj_all,
+    module     = mod_col,
+    stringsAsFactors = FALSE
+  )
+
+  df_all <- df_all[order(-df_all$abs_kME), ]
+  df_top <- head(df_all, n)
+
+  df_top <- dplyr::left_join(df_top, de_lipid, by = "lipid")
+  stopifnot(!any(is.na(df_top$log2FC)))
+
+  return(df_top)
+}
+
+
+top10_turq  <- top_n_lipids("turquoise", 10)
+top10_brown <- top_n_lipids("brown", 10)
+
+
+bar_data <- function(mod_col) {
+
+  mod_lips <- names(moduleColors)[moduleColors == mod_col]
+
+  raw_long %>%
+    dplyr::transmute(name = sub("\\.\\d+$", "", new_name), main.class) %>%
+    dplyr::distinct() %>%
+    dplyr::filter(name %in% mod_lips) %>%
+    dplyr::group_by(main.class) %>%
+    dplyr::summarise(n = dplyr::n(), .groups = "drop") %>%
+    dplyr::mutate(
+      percent = n / sum(n) * 100,
+      module  = mod_col
+    )
+}
+
+bar_df <- dplyr::bind_rows(
+  bar_data("turquoise"),
+  bar_data("brown")
+)
+
+
+module_order <- bar_df %>%
+  dplyr::group_by(module) %>%
+  dplyr::summarise(total = sum(percent), .groups = "drop") %>%
+  dplyr::arrange(desc(total)) %>%
+  dplyr::pull(module)
+
+bar_df$module <- factor(bar_df$module, levels = module_order)
+
+
+bar_df <- bar_df %>%
+  dplyr::group_by(module) %>%
+  dplyr::arrange(module, desc(percent)) %>%
+  dplyr::ungroup()
+
+class_order <- bar_df %>%
+  dplyr::group_by(main.class) %>%
+  dplyr::summarise(total = sum(percent), .groups = "drop") %>%
+  dplyr::arrange(desc(total)) %>%
+  dplyr::pull(main.class)
+
+bar_df$main.class <- factor(bar_df$main.class, levels = class_order)
+
+
+p_bar <- ggplot(bar_df, aes(x = module, y = percent, fill = main.class)) +
+  geom_col(width = 0.6, colour = "white", linewidth = 0.3) +
+  scale_fill_manual(
+    values = base_palette,
+    name   = "Lipid class"
+  ) +
+  scale_y_continuous(
+    expand = c(0, 0),
+    labels = function(x) paste0(x, "%")
+  ) +
+  labs(
+    x = NULL,
+    y = "Proportion (%)",
+    title = "Lipid class composition by module"
+  ) +
+  theme_classic(base_size = 9) +
+  theme(
+    axis.text.x      = element_text(size = 9, face = "bold"),
+    axis.text.y      = element_text(size = 8),
+    legend.title     = element_text(size = 7, face = "bold"),
+    legend.text      = element_text(size = 6),
+    legend.key.size  = unit(0.35, "cm"),
+    plot.title       = element_text(size = 9, face = "bold")
+  )
+
+p_bar
+
+make_kme_plot <- function(df, mod_col) {
+
+  class_map <- raw_long %>%
+    dplyr::transmute(name = sub("\\.\\d+$", "", new_name), main.class) %>%
+    dplyr::distinct()
+
+  df <- df %>%
+    dplyr::left_join(class_map, by = c("lipid" = "name")) %>%
+    dplyr::arrange(desc(abs_kME)) %>%
+    dplyr::mutate(
+      lipid = factor(lipid, levels = rev(lipid)),
+      sig   = ifelse(FC_p_adj < 0.05, "*", "")
+    )
+
+  ggplot(df, aes(x = abs_kME, y = lipid, fill = main.class)) +
+    geom_col(width = 0.65, colour = "white", linewidth = 0.2) +
+    geom_text(
+      aes(label = paste0(
+        "log2FC=", sprintf("%.2f", log2FC),
+        sig
+      )),
+      hjust = -0.1,
+      size = 2.8,
+      colour = "grey20"
+    ) +
+    scale_fill_manual(
+      values = base_palette,
+      guide  = "none"
+    ) +
+    scale_x_continuous(
+      expand = expansion(mult = c(0, 0.30))
+    ) +
+    labs(
+      x     = "|kME| (module membership)",
+      y     = NULL,
+      title = paste0("Top 10 hub lipids – module ", mod_col),
+      caption = "* BH-adjusted P < 0.05, AGED vs YOUNG (limma, line as block, BH over all lipids)"
+    ) +
+    theme_classic(base_size = 9)
+}
+
+
+p_turq_kme  <- make_kme_plot(top10_turq,  "turquoise")
+p_brown_kme <- make_kme_plot(top10_brown, "brown")
+
+p_turq_kme
+p_brown_kme
+
+
+combined_bar <- p_bar + (p_turq_kme / p_brown_kme) +
+  plot_layout(widths = c(1, 2.5))
+
+combined_bar
+
+pdf("processed_data/figures/Fig4_d_top10_kME.pdf",
+    width  = 20 / 2.54,
+    height = 14 / 2.54)
+combined_bar
+dev.off()
+
+write.csv(
+  bind_rows(top10_turq, top10_brown),
+  "processed_data/results/module_top10_kME.csv",
+  row.names = FALSE
+)
+cat("Top-10 hub lipid table saved to Statistic/module_top10_kME.csv\n")
+```
+
+
+*Fig4 c — top-10 hub lipid log2 fold changes as lollipops beside module class composition.*
+
+```{r, fig.width = 20 / 2.54, fig.height = 14 / 2.54}
+p_label <- function(p) {
+  dplyr::case_when(
+    is.na(p)  ~ NA_character_,
+    p < 0.001 ~ "P < 0.001",
+    p <= 0.2  ~ paste0("P=", formatC(round(p, 3), format = "f", digits = 3)),
+    TRUE      ~ "ns"
+  )
+}
+
+combined_top10 <- dplyr::bind_rows(top10_turq, top10_brown)
+global_kME_max <- max(abs(combined_top10$kME), na.rm = TRUE)
+
+make_lollipop_plot <- function(df, mod_col) {
+
+  class_map <- raw_long %>%
+    dplyr::transmute(name = sub("\\.\\d+$", "", new_name), main.class) %>%
+    dplyr::distinct()
+
+  df <- df %>%
+    dplyr::left_join(class_map, by = c("lipid" = "name")) %>%
+    dplyr::mutate(
+      abs_kME = abs(kME),
+      p_text  = p_label(FC_p_adj)
+    ) %>%
+    dplyr::arrange(log2FC) %>%
+    dplyr::mutate(
+      lipid = factor(lipid, levels = lipid)
+    )
+
+  if (all(df$log2FC <= 0)) {
+  
+    min_fc    <- min(df$log2FC, na.rm = TRUE)
+    min_break <- floor(min_fc)
+  
+    x_scale <- scale_x_reverse(
+      limits = c(0, min_break),
+      breaks = seq(0, min_break, by = -1)
+    )
+  
+  } else {
+  
+    max_fc    <- max(df$log2FC, na.rm = TRUE)
+    max_break <- ceiling(max_fc)
+  
+    x_scale <- scale_x_continuous(
+      limits = c(0, max_break),
+      breaks = seq(0, max_break, by = 1)
+    )
+  }
+
+
+  ggplot(df, aes(y = lipid)) +
+    geom_segment(
+      aes(x = 0, xend = log2FC, yend = lipid),
+      linewidth = 0.6,
+      colour = "grey70"
+    ) +
+    geom_point(
+      aes(
+        x    = log2FC,
+        size = abs_kME,
+        fill = main.class
+      ),
+      shape = 21,
+      colour = "black",
+      stroke = 0.3
+    ) +
+    geom_text(
+      aes(
+        x = log2FC,
+        label = p_text
+      ),
+      hjust = ifelse(df$log2FC > 0, -0.2, 1.2),
+      size = 2.6
+    ) +
+    x_scale +
+    scale_size_continuous(
+      limits = c(0, global_kME_max),
+      range  = c(3, 8),
+      name   = "|kME|"
+    ) +
+    scale_fill_manual(
+      values = base_palette,
+      name   = "Lipid class"
+    ) +
+    labs(
+      x = "log2 Fold Change (AGED vs YOUNG)",
+      y = NULL,
+      title = paste0("Top 10 hub lipids – module ", mod_col)
+    ) +
+    theme_classic(base_size = 9)
+}
+
+
+p_turq_lollipop  <- make_lollipop_plot(top10_turq,  "turquoise")
+p_brown_lollipop <- make_lollipop_plot(top10_brown, "brown")
+
+
+combined_plot <- p_bar + 
+  (p_turq_lollipop / p_brown_lollipop) +
+  patchwork::plot_layout(widths = c(1, 2.5), guides = "collect") &
+  theme(legend.position = "right")
+
+combined_plot
+
+
+pdf("processed_data/figures/Fig4_c.pdf",
+    width  = 20 / 2.54,
+    height = 14 / 2.54)
+
+combined_plot
+dev.off()
+```
+
+
+*Print the R session information for reproducibility.*
+
+```{r}
+sessionInfo()
+```
+

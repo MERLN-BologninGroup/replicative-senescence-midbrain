@@ -1,0 +1,161 @@
+---
+title: "Figure 5 / Extended Figures S5–S6, input dataset — Per-sample log2 summed intensities of lipid main classes in young vs aged midbrain organoids"
+author: "Cora, Virginia (MERLN)"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+
+*Set global chunk options for echo, messages and warnings.*
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+```
+
+
+*Create the output folder for the processed dataset.*
+
+```{r create-folder}
+folders <- c("datasets")
+
+for (f in folders) {
+  dir.create("processed_data", showWarnings = FALSE)
+  dir.create(file.path("processed_data", f), showWarnings = FALSE)
+}
+```
+
+
+*Load the required packages.*
+
+```{r load packages}
+library(tidyr)
+library(dplyr)
+library(tibble)
+library(stringr)
+```
+
+
+*Read the annotated long-format lipidomics table.*
+
+```{r load data}
+raw_long <- read.csv("raw_data/lipidomics_ann.csv")
+```
+
+
+*Define helpers that annotate line, passage and batch and set factor levels.*
+
+```{r}
+annotate_metadata <- function(df) {
+  df %>%
+    mutate(
+      Line = case_when(
+        str_detect(Sample_ID, "A13") ~ "A13",
+        str_detect(Sample_ID, "338") ~ "338",
+        str_detect(Sample_ID, "GC") ~ "GC",
+        str_detect(Sample_ID, "MUT") ~ "MUT"
+      ),
+      Treatment = case_when(
+        str_detect(Sample_ID, "Y") ~ "YOUNG",
+        str_detect(Sample_ID, "O") ~ "AGED"
+      ),
+      Batch = case_when(
+        str_detect(Sample_ID, "B1") ~ "B1",
+        str_detect(Sample_ID, "B2") ~ "B2",
+        str_detect(Sample_ID, "B3") ~ "B3"
+      ),
+      Sample_Type_split = case_when(
+        str_detect(Sample_ID, "A13") ~ "HT",
+        str_detect(Sample_ID, "338") ~ "PD",
+        str_detect(Sample_ID, "GC") ~ "T4 GC",
+        str_detect(Sample_ID, "MUT") ~ "T4 MUT"
+      ),
+      Sample_Type = case_when(
+        str_detect(Sample_ID, "A13") ~ "HT",
+        str_detect(Sample_ID, "338") ~ "PD",
+        str_detect(Sample_ID, "GC") ~ "HT",
+        str_detect(Sample_ID, "MUT") ~ "PD"
+      ),
+      Condition = paste(Sample_Type, Treatment),
+      Condition_split = paste(Sample_Type_split, Treatment),
+      Condition_split_new = case_when(
+        Condition_split == "T4 MUT YOUNG" ~ "PD YOUNG",
+        Condition_split == "T4 MUT AGED" ~ "PD AGED",
+        TRUE ~ Condition_split
+      ),
+      Condition_split_GC = case_when(
+        Condition_split_new == "T4 MUT YOUNG" ~ "PD YOUNG",
+        Condition_split_new == "T4 MUT AGED" ~ "PD AGED",
+        Condition_split_new == "T4 GC YOUNG" ~ "GC YOUNG",
+        Condition_split_new == "T4 GC AGED" ~ "GC AGED",
+        TRUE ~ Condition_split_new
+      ),
+      Sample_ID_long = paste(Condition_split, Batch, sep = " "),
+      Dataset = "02"
+    )
+}
+
+raw_long <- annotate_metadata(raw_long)
+
+set_factor_levels <- function(df) {
+  df %>%
+    mutate(
+      Sample_ID = factor(Sample_ID, levels = c(
+  "A13_Y_B1", "A13_Y_B2", "A13_Y_B3",
+  "A13_O_B1", "A13_O_B2", "A13_O_B3",
+  "338_Y_B1", "338_Y_B2", "338_Y_B3",
+  "338_O_B1", "338_O_B2", "338_O_B3",
+  "T4GC_Y_B1", "T4GC_Y_B2", "T4GC_Y_B3",
+  "T4GC_O_B1", "T4GC_O_B2", "T4GC_O_B3",
+  "T4MUT_Y_B1", "T4MUT_Y_B2", "T4MUT_Y_B3",
+  "T4MUT_O_B1", "T4MUT_O_B2", "T4MUT_O_B3"
+)),
+      Condition = factor(Condition, levels = c("HT YOUNG", "HT AGED", "PD YOUNG", "PD AGED")),
+      Condition_split = factor(Condition_split, levels = c("HT YOUNG", "HT AGED", "T4 GC YOUNG", "T4 GC AGED", "T4 MUT YOUNG", "T4 MUT AGED", "PD YOUNG", "PD AGED")),
+      Sample_Type = factor(Sample_Type, levels = c("HT", "PD")),
+      Sample_Type_split = factor(Sample_Type_split, levels = c("HT", "T4 GC", "T4 MUT", "PD")),
+      Treatment = factor(Treatment, levels = c("YOUNG", "AGED")),
+      Condition_split_GC = factor(Condition_split_GC, levels = c(
+      "HT YOUNG", "HT AGED", "GC YOUNG", "GC AGED", "PD YOUNG", "PD AGED")),
+      Condition_split_new = factor(Condition_split_new, levels = c(
+      "HT YOUNG", "HT AGED", "T4 GC YOUNG", "T4 GC AGED", "PD YOUNG", "PD AGED"
+     ))
+  )  
+}
+```
+
+
+*Sum intensities per main class, log2-transform, annotate samples and save.*
+
+```{r}
+
+df_deg <- raw_long %>%
+  dplyr::select(Sample_ID, Intensity, main.class) %>%
+  mutate(Intensity = as.numeric(Intensity)) %>%
+  group_by(Sample_ID, main.class) %>%
+  summarise(total_Intensity = sum(Intensity, na.rm = TRUE)) %>%
+  ungroup() %>%
+  pivot_wider(names_from =  Sample_ID, values_from = total_Intensity) %>% 
+  column_to_rownames("main.class")  %>%
+  mutate(across(everything(), as.numeric)) %>%
+  as.data.frame() %>%
+  mutate(across(where(is.numeric), ~ log2(.x + 1)))
+  
+df_deg_ann <- df_deg %>%
+  t() %>%
+  as.data.frame() %>%
+  mutate(Sample_ID = rownames(.))
+
+
+df_deg_ann <- annotate_metadata(df_deg_ann)
+df_deg_ann <- set_factor_levels(df_deg_ann)
+
+write.csv(df_deg_ann, "processed_data/datasets/lipidomics_mainclass_finalfig.csv")
+```
+
+
+*Print the R session information for reproducibility.*
+
+```{r}
+sessionInfo()
+```
+

@@ -1,0 +1,241 @@
+---
+title: "Figure 5 / Extended Figures S5–S6, input dataset — RT-qPCR ΔΔCt fold changes of HMGB1, TH, LAMB1 and CDKN1A (plate 01005) in young vs aged midbrain organoids"
+author: "Cora, Virginia (MERLN)"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+
+*Set global chunk options for echo, messages and warnings.*
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+```
+
+
+*Load the required packages.*
+
+```{r load-packages}
+library(tidyverse)
+library(extrafont)
+library(readxl)
+```
+
+
+*Create the output folder for the processed dataset.*
+
+```{r create-folder}
+folders <- c("datasets")
+
+for (f in folders) {
+  dir.create("processed_data", showWarnings = FALSE)
+  dir.create(file.path("processed_data", f), showWarnings = FALSE)
+}
+```
+
+
+*Import the per-gene Cq exports and the plate design.*
+
+```{r import-data}
+data_1 <- read_csv2("raw_data/20250910_qPCR01005_1_HMGB1 -  Quantification Cq Results.csv") %>% dplyr::select(Well,Target,Cq) %>% mutate(Target = "HMGB1")
+data_2 <- read_csv2("raw_data/20250910_qPCR01005_2_TH -  Quantification Cq Results.csv")  %>% dplyr::select(Well,Target,Cq) %>% mutate(Target = "TH")
+data_3 <- read.csv2("raw_data/20250910_qPCR01005_3_RPL37A -  Quantification Cq Results.csv") %>% dplyr::select(Well,Target,Cq) %>% mutate(Target = "RPL37A")
+data_5 <- read_csv2("raw_data/20250910_qPCR01005_5_LAMB1 -  Quantification Cq Results.csv") %>% dplyr::select(Well,Target,Cq) %>% mutate(Target = "LAMB1")
+data_7 <- read_csv2("raw_data/20250910_qPCR01005_7_CDKN1A -  Quantification Cq Results.csv") %>% dplyr::select(Well,Target,Cq) %>% mutate(Target = "CDKN1A")
+
+metadata <- read_excel("raw_data/plate_design_01005.xlsx") %>% column_to_rownames(var = names(.)[1])
+```
+
+
+*Map each well to its sample using the plate design.*
+
+```{r annotate Wells from plate desing}
+annotate_wells <- function(raw_df, meta_df) {
+  meta_tidy <- meta_df %>%
+    mutate(Row = LETTERS[1:nrow(meta_df)]) %>%
+    pivot_longer(
+      cols = -Row,
+      names_to = "Col",
+      values_to = "Sample"
+    ) %>%
+    mutate(
+      Col = sprintf("%02d", as.integer(Col)),
+      Well = paste0(Row, Col)
+    ) %>%
+    dplyr::select(Well, Sample)
+  
+  raw_df %>%
+    left_join(meta_tidy, by = "Well")
+}
+
+data_1_ann <- annotate_wells(data_1, metadata)
+data_2_ann <- annotate_wells(data_2, metadata)
+data_3_ann <- annotate_wells(data_3, metadata)
+data_5_ann <- annotate_wells(data_5, metadata)
+data_7_ann <- annotate_wells(data_7, metadata)
+```
+
+
+*Split sample names into batch, line and passage, then stack all genes.*
+
+```{r clean-data}
+
+extract_metadata <- function(df) {
+  df %>%
+    separate(
+      col = Sample,
+      into = c("Batch", "Line", "Treatment"),
+      sep = "_",
+      remove = FALSE
+    ) %>%
+    mutate(Treatment = case_when(
+      str_detect(Treatment, "Y") ~ "YOUNG",
+      TRUE ~ "AGED"
+    ),
+    Sample_Type = case_when(
+      str_detect(Line, "338") ~ "PD",
+      str_detect(Line, "A13") ~ "HT",
+      str_detect(Line, "T4 MUT") ~ "PD",
+      TRUE ~ "HT"
+    ),
+    Sample_Type_split = case_when(
+      str_detect(Line, "A13") ~ "HT",
+      str_detect(Line, "338") ~ "PD",
+      str_detect(Line, "GC") ~ "T4 GC",
+      str_detect(Line, "MUT") ~ "T4 MUT"
+      ),
+    Sample = gsub("_[0-9]+$", "", Sample),
+    Dataset = "02"
+    )
+}
+
+data_1_tidy <- extract_metadata(data_1_ann)
+data_2_tidy <- extract_metadata(data_2_ann)
+data_3_tidy <- extract_metadata(data_3_ann)
+data_5_tidy <- extract_metadata(data_5_ann)
+data_7_tidy <- extract_metadata(data_7_ann)
+
+
+data <- bind_rows(data_1_tidy, data_2_tidy, data_3_tidy, data_5_tidy, data_7_tidy) 
+
+```
+
+
+*Drop empty wells without a sample assignment.*
+
+```{r filtering-data}
+data <- data %>%
+  filter(!is.na(Sample))
+```
+
+
+*Flag technical replicates deviating more than 2 Cq from the sample median.*
+
+```{r}
+data_flagged <- data %>%
+  group_by(Sample, Target) %>%
+  mutate(
+    med = median(Cq, na.rm = TRUE),
+    deviation = abs(Cq - med),
+    keep = deviation <= 2 | is.na(deviation)
+  ) %>%
+  ungroup()
+```
+
+
+*Tabulate kept and removed replicates per sample and gene.*
+
+```{r}
+qc_table <- data_flagged %>%
+  group_by(Sample, Target) %>%
+  summarise(
+    n_total   = n(),
+    n_kept    = sum(keep, na.rm = TRUE),
+    n_removed = n_total - n_kept,
+    n_na      = sum(is.na(Cq)),   
+    .groups = "drop"
+  ) %>%
+  mutate(
+    frac_kept    = n_kept / n_total,
+    frac_removed = n_removed / n_total
+  )
+
+```
+
+
+*Average retained technical replicates and pivot to one column per gene.*
+
+```{r aggregate-data}
+data_flagged <- data_flagged %>%
+  filter(keep) %>%
+  dplyr::select(-med, -deviation, -keep) %>%
+  filter(!is.na(Cq))
+
+data_summary <- data_flagged %>%
+  group_by(Target, Sample) %>%
+  summarise(
+    Cq_mean = mean(Cq), 
+    Dataset = dplyr::first(Dataset),
+    Treatment = dplyr::first(Treatment), 
+    Batch = dplyr::first(Batch), 
+    Line = dplyr::first(Line), 
+    Sample_Type = dplyr::first(Sample_Type),
+    Sample_Type_split = dplyr::first(Sample_Type_split),
+    Condition = paste(Sample_Type, Treatment),
+    Condition_split = paste(Sample_Type_split, Treatment),
+    Condition_split_new = case_when(
+      Condition_split == "T4 MUT YOUNG" ~ "PD YOUNG",
+      Condition_split == "T4 MUT AGED" ~ "PD AGED",
+      TRUE ~ Condition_split
+    ),
+    .groups = "drop"
+  )
+
+data_ct <- data_summary %>%
+  pivot_wider(names_from = Target, values_from = Cq_mean) %>%
+  column_to_rownames(var = "Sample") 
+
+```
+
+
+*Normalise each gene to the RPL37A housekeeping gene (ΔCt).*
+
+```{r calculate the ΔCt}
+data_ct <-  data_ct %>%
+  mutate(across(CDKN1A:TH, ~ . - RPL37A))
+
+data_ct$Sample <- rownames(data_ct)
+```
+
+
+*Compute ΔΔCt against HT young and save 2^-ΔΔCt fold changes.*
+
+```{r calculate the ΔΔCt}
+
+ctrl_means <- data_ct %>%
+  filter(Condition_split == "HT YOUNG") %>%
+  summarise(across(CDKN1A:TH, \(x) mean(x, na.rm = TRUE)))
+
+data_ct_norm <- data_ct %>%
+  mutate(across(CDKN1A:TH, ~ .x - ctrl_means[[cur_column()]])) %>%
+  mutate(across(CDKN1A:TH, ~ 2^(-.x)))
+
+qc_targets <- setdiff(names(data_ct)[vapply(data_ct, is.numeric, TRUE)], "RPL37A")
+dct <- as.matrix(data_ct[qc_targets])
+qc_genes <- qc_targets[colMeans(!is.na(dct)) >= 0.75]
+dev <- sweep(dct[, qc_genes, drop = FALSE], 2, apply(dct[, qc_genes, drop = FALSE], 2, median, na.rm = TRUE))
+is_failed <- length(qc_genes) >= 2 & apply(abs(dev) > 5 | is.na(dev), 1, all)
+message("Failed samples excluded: ",
+        if (any(is_failed)) paste(data_ct$Sample[is_failed], collapse = ", ") else "none")
+data_ct_norm <- data_ct_norm[!is_failed, ]
+
+write.csv(data_ct_norm, "processed_data/datasets/01005_finalfig.csv", row.names = FALSE)
+```
+
+
+*Print the R session information for reproducibility.*
+
+```{r}
+sessionInfo()
+```
+

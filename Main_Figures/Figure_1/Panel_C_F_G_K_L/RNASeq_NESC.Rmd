@@ -1,0 +1,1655 @@
+---
+title: "Figure 1 (panels C, F, G, K, L) — Bulk RNA-seq marker heatmap, GO GSEA, senescence-gene expression and EXTEND telomerase scores in young vs aged NESCs"
+author: "Cora, Virginia (MERLN)"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+# 1. Preprocessing and QC
+
+## 1.1 Load packages
+
+*Load the required packages.*
+
+```{r}
+library(DESeq2)
+library(SummarizedExperiment)
+
+library(dplyr)
+library(tibble)
+library(tidyr)
+library(stringr)
+
+library(ggplot2)
+library(ggprism)
+library(ComplexHeatmap)
+library(circlize)
+library(viridisLite)
+
+library(clusterProfiler)
+library(org.Hs.eg.db)
+```
+
+## 1.2 Global settings
+
+*Set the seed for reproducibility.*
+
+```{r}
+set.seed(12345)
+```
+
+## 1.3 Output folders
+
+*Create the output folders.*
+
+```{r}
+dir.create("processed_data", showWarnings = FALSE)
+
+folders <- c("figures", "results", "datasets")
+
+for (f in folders) {
+  dir.create(paste("processed_data/",f, sep = ""), showWarnings = FALSE)
+}
+```
+
+## 1.4 Gene set / marker dictionaries
+
+*Marker gene sets used for the heatmap.*
+
+```{r}
+ventral_midbrain_markers_small <- list(
+
+  stemness = c(
+    SOX1   = "SOX1",
+    SOX2   = "SOX2",
+    NESTIN = "NES",
+    HES5   = "HES5",
+    HES1   = "HES1",
+    MSI1   = "MSI1",
+    PAX6   = "PAX6"
+  ),
+
+  ventral_midbrain = c(
+    OTX2   = "OTX2",
+    EN1    = "EN1",
+    EN2    = "EN2",
+    WNT1   = "WNT1",
+    WNT5A  = "WNT5A",
+    FGF8   = "FGF8"
+  ),
+
+  floor_plate = c(
+    FOXA2  = "FOXA2",
+    FOXA1  = "FOXA1",
+    SHH    = "SHH",
+    LMX1A  = "LMX1A",
+    LMX1B  = "LMX1B",
+    CORIN  = "CORIN"
+  )
+)
+```
+
+## 1.5 Import data and build the SummarizedExperiment
+
+*Read the raw gene-count table.*
+
+```{r}
+matrix <- readr::read_tsv("raw_data/C251104003_AWR.gene_counts.tsv")
+```
+
+*Check for duplicated gene names and IDs.*
+
+```{r}
+matrix[duplicated(matrix$gene_name) == TRUE,]
+
+matrix[duplicated(matrix$gene_id) == TRUE,]
+```
+
+*Build the count matrix (genes x samples).*
+
+```{r}
+count_matrix <- matrix %>%
+  column_to_rownames("gene_id") %>%
+  dplyr::select(-gene_name) %>%
+  as.matrix()
+
+count_matrix[1:5, ]
+```
+
+*Derive the sample metadata from the sample names.*
+
+```{r}
+extract_metadata <- function(df) {
+  df %>%
+    separate(
+      col = Sample,
+      into = c("Line", "Passage", "Treatment", "Sample_Type"),
+      sep = "_",
+      remove = FALSE
+    ) %>%
+    mutate(Treatment = case_when(
+      str_detect(Treatment, "Y") ~ "YOUNG",
+      TRUE ~ "AGED"
+    ),
+    Batch = case_when(
+      str_detect(Passage, "P5|P17") ~ "B1",
+      str_detect(Passage, "P6|P18") ~ "B2",
+      str_detect(Passage, "P7|P19") ~ "B3"
+    ),
+    Line = case_when(
+      str_detect(Line, "C338") ~ "338",
+      TRUE ~ Line
+    ),
+    Sample_Type_split = case_when(
+      str_detect(Line, "A13") ~ "HT",
+      str_detect(Line, "338") ~ "PD",
+      str_detect(Line, "T4GC") ~ "T4 GC",
+      str_detect(Line, "T4M") ~ "T4 MUT"
+      ),
+      Condition = paste(Sample_Type, Treatment),
+      Condition_split = paste(Sample_Type_split, Treatment),
+
+      Condition_split_new = case_when(
+        Condition_split == "T4 MUT YOUNG" ~ "PD YOUNG",
+        Condition_split == "T4 MUT AGED" ~ "PD AGED",
+        Condition_split == "T4 GC YOUNG" ~ "GC YOUNG",
+        Condition_split == "T4 GC AGED" ~ "GC AGED",
+        TRUE ~ Condition_split
+      )
+    )
+}
+
+set_factor_levels <- function(df) {
+  df %>%
+    mutate(
+      Condition = factor(Condition, levels = c("HT YOUNG", "HT AGED", "PD YOUNG", "PD AGED")),
+      Condition_split = factor(Condition_split, levels = c("HT YOUNG", "HT AGED", "T4 GC YOUNG", "T4 GC AGED", "T4 MUT YOUNG", "T4 MUT AGED", "PD YOUNG", "PD AGED")),
+      Sample_Type = factor(Sample_Type, levels = c("HT", "PD")),
+      Sample_Type_split = factor(Sample_Type_split, levels = c("HT", "T4 GC", "T4 MUT", "PD")),
+      Treatment = factor(Treatment, levels = c("YOUNG", "AGED")),
+      Condition_split_new = factor(Condition_split_new, levels = c(
+      "HT YOUNG", "HT AGED", "GC YOUNG", "GC AGED", "PD YOUNG", "PD AGED"
+     ))
+  )
+}
+
+sample_names <- matrix %>%
+  dplyr::select(!c(gene_name, gene_id)) %>%
+  colnames()
+
+sample_metadata <- tibble(Sample = sample_names)
+
+sample_metadata <- extract_metadata(sample_metadata)
+sample_metadata <- set_factor_levels(sample_metadata)
+
+sample_metadata
+```
+
+*Extract the gene ID / name annotation.*
+
+```{r}
+gene_metadata <- matrix %>%
+  dplyr::select(c(gene_id, gene_name))
+
+gene_metadata[1:10,]
+```
+
+*Assemble the SummarizedExperiment.*
+
+```{r}
+stopifnot(rownames(count_matrix) == gene_metadata$gene_id)
+stopifnot(colnames(count_matrix) == sample_metadata$Sample)
+
+se <- SummarizedExperiment(assays = list(counts = count_matrix),
+                           colData = sample_metadata,
+                           rowData = gene_metadata)
+se
+
+rm(matrix,count_matrix,sample_metadata)
+```
+
+*Save the raw SummarizedExperiment.*
+
+```{r}
+readr::write_rds(se, "processed_data/datasets/se.rds")
+```
+
+*Plot per-sample library sizes.*
+
+```{r}
+se$libSize <-  colSums(assay(se))
+
+colData(se) |>
+  as.data.frame() |>
+  ggplot(aes(x = Sample, y = libSize / 1e6, fill = Condition_split)) +
+         geom_bar(stat = "identity") + theme_bw() +
+         labs(x = "Sample", y = "Total count in millions") +
+         theme(axis.text.x = element_text(angle = 45, hjust = 1, vjust = 1))
+```
+
+## 1.6 Minimum counts cutoff
+
+*Filter out low-count genes.*
+
+```{r}
+counts <- assay(se, "counts")
+
+k <- min(table(colData(se)$Condition_split))
+
+keep <- rowSums(counts >= 10) >= k
+
+se_filt <- se[keep, ]
+
+cat("Genes before:", nrow(se), "\n")
+cat("Genes after :", nrow(se_filt), "\n")
+```
+
+## 1.7 Cleaning the data
+
+*QC check for problematic samples / genes.*
+
+```{r}
+good_samples <- WGCNA::goodSamplesGenes(t(assay(se)), verbose = 3)
+
+good_samples_filter <- WGCNA::goodSamplesGenes(t(assay(se_filt)), verbose = 3)
+```
+
+*Report the QC result.*
+
+```{r}
+good_samples$allOK
+good_samples_filter$allOK
+
+rm(good_samples, good_samples_filter)
+```
+
+*Save the filtered SummarizedExperiment.*
+
+```{r}
+readr::write_rds(se_filt, "processed_data/datasets/se_filt.rds")
+```
+
+## 1.8 Build DESeq2 dataset
+
+*Fit the DESeq2 model (AGED vs YOUNG, adjusting for line).*
+
+```{r}
+dds <- DESeqDataSet(se_filt, design = ~ Sample_Type_split + Treatment)
+dds$Treatment <- relevel(factor(dds$Treatment), ref = "YOUNG")
+dds <- DESeq(dds)
+resultsNames(dds)
+readr::write_rds(dds, "processed_data/datasets/dds_treatment.rds")
+```
+
+
+# 2. Heatmap — Panel C
+
+Marker heatmaps (`ventral_midbrain_markers_small`) built from a blind VST of `dds`.
+
+*Build and save the marker heatmap (Panel C).*
+
+```{r, fig.width = 7, fig.height = 3.5}
+condition_colors <- c(
+  "HT YOUNG"      = "#b9d987",
+  "HT AGED"       = "#1B7837",
+  "T4 GC YOUNG"   = "lightpink",
+  "T4 GC AGED"    = "orchid4",
+  "T4 MUT YOUNG"  = "#74acd0",
+  "T4 MUT AGED"   = "#2166AC",
+  "PD YOUNG"      = "#74acd0",
+  "PD AGED"       = "#2166AC"
+)
+
+condition_names <- c(
+  "HT YOUNG"      = "HT YOUNG",
+  "HT AGED"       = "HT AGED",
+  "T4 GC YOUNG"   = "PD1 GC YOUNG",
+  "T4 GC AGED"    = "PD1 GC AGED",
+  "T4 MUT YOUNG"  = "PD1 YOUNG",
+  "T4 MUT AGED"   = "PD1 AGED",
+  "PD YOUNG"      = "PD2 YOUNG",
+  "PD AGED"       = "PD2 AGED"
+)
+
+sample_order <- c(
+
+  "A13_P5_Y_HT",
+  "A13_P6_Y_HT",
+  "A13_P7_Y_HT",
+
+  "A13_P17_O_HT",
+  "A13_P18_O_HT",
+  "A13_P19_O_HT",
+
+  "T4GC_P5_Y_HT",
+  "T4GC_P6_Y_HT",
+  "T4GC_P7_Y_HT",
+
+  "T4GC_P17_O_HT",
+  "T4GC_P18_O_HT",
+  "T4GC_P19_O_HT",
+
+  "T4M_P5_Y_PD",
+  "T4M_P6_Y_PD",
+  "T4M_P7_Y_PD",
+
+  "T4M_P17_O_PD",
+  "T4M_P18_O_PD",
+  "T4M_P19_O_PD",
+
+  "C338_P5_Y_PD",
+  "C338_P6_Y_PD",
+  "C338_P7_Y_PD",
+
+  "C338_P17_O_PD",
+  "C338_P18_O_PD",
+  "C338_P19_O_PD"
+)
+
+markers_list <- ventral_midbrain_markers_small
+annot_cols <- c("Sample_Type_split", "Treatment")
+gene_symbol_col <- "gene_name"
+
+out_dir <- "processed_data/figures"
+dir.create(out_dir, showWarnings = FALSE)
+
+vsd <- vst(dds, blind = TRUE)
+expr_vst <- assay(vsd)
+expr_vst <- expr_vst[, sample_order, drop = FALSE]
+
+rd <- rowData(dds) %>% as.data.frame()
+
+if (!gene_symbol_col %in% colnames(rd)) {
+  stop("'", gene_symbol_col, "' not found in rowData(dds). Available: ",
+       paste(colnames(rd), collapse = ", "))
+}
+
+gene_map <- rd %>%
+  transmute(gene_id = gene_id,
+            gene_name = .data[[gene_symbol_col]]) %>%
+  filter(!is.na(gene_name), gene_name != "")
+
+markers_df <- enframe(markers_list, name = "category", value = "gene_name") %>%
+  mutate(gene_name = lapply(gene_name, function(x) as.character(unlist(x, use.names = FALSE)))) %>%
+  unnest_longer(gene_name) %>%
+  filter(!is.na(gene_name), gene_name != "")
+
+markers_df <- markers_df %>%
+  inner_join(gene_map, by = "gene_name")
+
+if (nrow(markers_df) == 0) {
+  stop("None of the marker gene names matched your rowData gene_name column.")
+}
+
+gene_means <- rowMeans(expr_vst)
+
+markers_best <- markers_df %>%
+  mutate(mean_vst = gene_means[match(gene_id, names(gene_means))]) %>%
+  group_by(gene_name) %>%
+  slice_max(order_by = mean_vst, n = 1, with_ties = FALSE) %>%
+  ungroup() %>%
+  arrange(factor(category, levels = names(markers_list)), gene_name)
+
+sel_gene_ids   <- markers_best$gene_id
+sel_gene_names <- markers_best$gene_name
+row_split      <- factor(markers_best$category, levels = names(markers_list))
+
+mat <- expr_vst[sel_gene_ids, , drop = FALSE]
+rownames(mat) <- sel_gene_names
+
+cd <- as.data.frame(colData(dds))
+cd <- cd[sample_order, , drop = FALSE]
+
+anno_df <- data.frame(
+  Condition = paste(cd$Sample_Type_split, cd$Treatment),
+  row.names = rownames(cd),
+  stringsAsFactors = FALSE
+)
+
+missing_cols <- setdiff(unique(anno_df$Condition), names(condition_colors))
+if (length(missing_cols) > 0) {
+  stop("Missing colors for: ", paste(missing_cols, collapse = ", "))
+}
+
+anno_colors <- list(
+  Condition = condition_colors
+)
+
+top_ha <- HeatmapAnnotation(
+  df = anno_df,
+  col = anno_colors,
+  height = unit(3, "mm"),
+  annotation_legend_param = list(
+    Condition = list(title = "Condition")
+  )
+)
+
+make_viridis_scale <- function(x, title = "VST") {
+  rng <- range(x, finite = TRUE)
+  if (!all(is.finite(rng)) || diff(rng) == 0) rng <- c(rng[1] - 1, rng[1] + 1)
+  cols <- viridis(256, option = "viridis")
+  list(
+    col_fun = colorRamp2(seq(rng[1], rng[2], length.out = length(cols)), cols),
+    leg_par = list(
+      title = title,
+      at = unique(round(seq(rng[1], rng[2], length.out = 5), 2))
+    )
+  )
+}
+
+group_id <- paste0(cd$Sample_Type_split, "_", cd$Treatment)
+names(group_id) <- rownames(cd)
+
+groups <- unique(group_id)
+
+groups <- unique(group_id[sample_order])
+
+mat_merged <- sapply(groups, function(g) {
+  cols <- names(group_id)[group_id == g]
+  rowMeans(mat[, cols, drop = FALSE], na.rm = TRUE)
+})
+mat_merged <- as.matrix(mat_merged)
+
+mat_merged_t <- t(mat_merged)
+
+cond_raw <- rownames(mat_merged_t)
+cond <- gsub("_", " ", cond_raw)
+cond <- gsub("\\s+", " ", cond)
+
+anno_df2_row <- data.frame(
+  Condition = cond,
+  row.names = cond_raw,
+  stringsAsFactors = FALSE
+)
+
+row_labels2 <- unname(condition_names[anno_df2_row$Condition])
+row_labels2[is.na(row_labels2)] <- anno_df2_row$Condition[is.na(row_labels2)]
+
+missing_cols2 <- setdiff(unique(anno_df2_row$Condition), names(condition_colors))
+if (length(missing_cols2) > 0) {
+  stop("Missing colors for merged conditions: ", paste(missing_cols2, collapse = ", "))
+}
+
+left_ha2 <- rowAnnotation(
+  df = anno_df2_row,
+  col = list(Condition = condition_colors),
+  annotation_legend_param = list(Condition = list(title = "Condition"))
+)
+
+col_split <- factor(markers_best$category, levels = names(markers_list))
+
+scale2 <- make_viridis_scale(mat_merged_t, title = "VST")
+
+ht2 <- Heatmap(
+  mat_merged_t,
+  name = "VST",
+  col = scale2$col_fun,
+
+  column_split = col_split,
+  cluster_columns = FALSE,
+  cluster_column_slices = FALSE,
+  show_column_dend = FALSE,
+
+  cluster_rows = FALSE,
+  show_row_names = TRUE,
+  row_labels = row_labels2,
+  row_names_gp = gpar(fontsize = 9),
+
+  show_column_names = TRUE,
+  column_names_gp = gpar(fontsize = 9),
+  column_names_rot = 45,
+
+  left_annotation = left_ha2,
+  use_raster = TRUE, raster_quality = 2,
+
+  heatmap_legend_param = scale2$leg_par
+)
+
+pdf(file.path(out_dir, "Panel_C.pdf"), width = 7, height = 3.5)
+draw(ht2, heatmap_legend_side = "right", annotation_legend_side = "right")
+dev.off()
+draw(ht2, heatmap_legend_side = "right", annotation_legend_side = "right")
+```
+
+
+# 3. GO lollipop — Panel F
+
+This panel uses the differential expression and GSEA results computed below (from the `dds` fitted in Section 1.8).
+
+## 3.1 Differential expression (AGED vs YOUNG)
+
+*Extract the AGED-vs-YOUNG DE table and save it.*
+
+```{r}
+out_dir <- "processed_data/results"
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+gene_anno <- rowData(dds) |>
+  as.data.frame() |>
+  dplyr::select(gene_id, gene_name)
+
+as_res_df <- function(res) {
+  as.data.frame(res) |>
+    tibble::rownames_to_column("gene_id") |>
+    dplyr::left_join(gene_anno, by = "gene_id")
+}
+
+main_treat <- "Treatment_AGED_vs_YOUNG"
+res <- results(dds, name = main_treat)
+
+res_df <- as_res_df(res) |>
+  dplyr::mutate(
+    Outcome = dplyr::case_when(
+      !is.na(padj) & padj < 0.05 & log2FoldChange >  1 ~ "UP",
+      !is.na(padj) & padj < 0.05 & log2FoldChange < -1 ~ "DOWN",
+      TRUE ~ "UNCHANGED"
+    ),
+    rank_stat = stat,
+    rank_fallback = ifelse(
+      is.na(pvalue) | is.na(log2FoldChange),
+      NA_real_,
+      sign(log2FoldChange) * (-log10(pvalue + 1e-300))
+    )
+  )
+
+readr::write_csv(res_df, file.path(out_dir, "DE_AGED_vs_YOUNG.csv"))
+```
+
+*The aging contrast is a single DE test, AGED vs YOUNG with the design accounting for the cell line
+(`~ line + Treatment`); GSEA uses that one table. 
+
+```{r}
+res_all <- res_df
+```
+
+## 3.2 GSEA (GO BP / MF, Reactome)
+
+# GSEA for YOUNG and OLD together with no line distinction
+
+*Build the ranked gene list for GSEA.*
+
+```{r}
+OrgDb <- org.Hs.eg.db
+reactome_organism <- "human"
+
+out_data_dir <- "processed_data/results"
+out_plot_dir <- "processed_data/figures"
+dir.create(out_data_dir, recursive = TRUE, showWarnings = FALSE)
+dir.create(out_plot_dir, recursive = TRUE, showWarnings = FALSE)
+
+strip_ens_version <- function(x) sub("\\.\\d+$", "", x)
+
+make_geneList_from_res_all <- function(df) {
+
+  rank_col <- dplyr::case_when(
+    "rank_stat" %in% names(df) ~ "rank_stat",
+    "stat" %in% names(df)      ~ "stat",
+    TRUE                      ~ "rank_fallback"
+  )
+
+  x <- df %>%
+    transmute(
+      gene_id = strip_ens_version(as.character(gene_id)),
+      rank = as.numeric(.data[[rank_col]]),
+      lfc  = as.numeric(log2FoldChange),
+      pval = as.numeric(pvalue)
+    ) %>%
+
+    mutate(
+      rank = ifelse(
+        is.na(rank) & is.finite(pval) & is.finite(lfc),
+        sign(lfc) * (-log10(pval + 1e-300)),
+        rank
+      )
+    ) %>%
+    filter(!is.na(gene_id), gene_id != "", is.finite(rank)) %>%
+    group_by(gene_id) %>%
+    slice_max(order_by = abs(rank), n = 1, with_ties = FALSE) %>%
+    ungroup() %>%
+    arrange(desc(rank))
+
+  geneList <- x$rank
+  names(geneList) <- x$gene_id
+  sort(geneList, decreasing = TRUE)
+}
+
+geneList_ens <- make_geneList_from_res_all(res_all)
+length(geneList_ens)
+```
+
+*Map Ensembl IDs to Entrez for GSEA.*
+
+```{r}
+map_ens_to_entrez_geneList <- function(geneList_ens, OrgDb) {
+  ens <- strip_ens_version(names(geneList_ens))
+
+  conv <- clusterProfiler::bitr(
+    ens,
+    fromType = "ENSEMBL",
+    toType   = "ENTREZID",
+    OrgDb    = OrgDb
+  )
+
+  df <- tibble(ENSEMBL = ens, rank = as.numeric(geneList_ens)) %>%
+    inner_join(conv, by = "ENSEMBL") %>%
+    dplyr::select(ENTREZID, rank) %>%
+    group_by(ENTREZID) %>%
+    slice_max(order_by = abs(rank), n = 1, with_ties = FALSE) %>%
+    ungroup()
+
+  gl <- df$rank
+  names(gl) <- df$ENTREZID
+  sort(gl, decreasing = TRUE)
+}
+
+geneList_entrez <- map_ens_to_entrez_geneList(geneList_ens, OrgDb)
+length(geneList_entrez)
+```
+
+*Run GO:BP GSEA.*
+
+```{r}
+run_gsea_GO <- function(geneList, ont = c("BP")) {
+  ont <- match.arg(ont)
+  clusterProfiler::gseGO(
+    geneList      = geneList,
+    OrgDb         = OrgDb,
+    keyType       = "ENTREZID",
+    ont           = ont,
+    pvalueCutoff  = 0.05,
+    pAdjustMethod = "BH",
+    minGSSize     = 10,
+    maxGSSize     = 300,
+    eps           = 0,
+    verbose       = FALSE
+  )
+}
+
+gsea_GO_BP   <- run_gsea_GO(geneList_entrez, "BP")
+```
+
+*Save the GSEA results table.*
+
+```{r}
+export_gsea_table <- function(obj, file_prefix) {
+  df <- as.data.frame(obj@result)
+  if (nrow(df) == 0) {
+    message("No significant terms for: ", file_prefix)
+    return(invisible(NULL))
+  }
+  readr::write_csv(df, file.path(out_data_dir, paste0(file_prefix, ".csv")))
+  df
+}
+
+tbl_GO_BP    <- export_gsea_table(gsea_GO_BP, "GSEA_GO_BP_AGED_vs_YOUNG")
+```
+
+## 3.3 Selected-terms lollipop plot
+
+*Define the target GO terms and the lollipop plotting function.*
+
+```{r}
+terms_keep <- c(
+  "RNA localization to Cajal body",
+  "telomerase RNA localization to Cajal body",
+  "telomerase RNA localization",
+  "transforming growth factor beta receptor superfamily signaling pathway",
+  "negative regulation of cell cycle process",
+  "cell cycle checkpoint signaling",
+  "mitotic cell cycle checkpoint signaling",
+  "negative regulation of metaphase/anaphase transition of cell cycle",
+  "negative regulation of chromosome separation"
+)
+
+plot_gsea_lollipop <- function(gsea_obj,
+                               terms,
+                               title = "",
+                               out_file = NULL,
+                               width = 10,
+                               height = 6) {
+
+  df <- as.data.frame(gsea_obj@result) %>%
+    mutate(Description = as.character(Description)) %>%
+    filter(Description %in% terms) %>%
+    mutate(
+      neglog10padj = -log10(p.adjust + 1e-300),
+      Description  = factor(Description, levels = rev(terms))
+    )
+
+  if (nrow(df) == 0) {
+    message("No selected terms found in this GSEA result.")
+    return(NULL)
+  }
+
+  p <- ggplot(df, aes(x = NES, y = Description)) +
+
+    geom_vline(xintercept = 0, linewidth = 0.6, color = "black") +
+
+    geom_segment(
+      aes(x = 0, xend = NES, yend = Description),
+      linewidth = 0.9,
+      color = "grey30"
+    ) +
+
+    geom_point(
+      aes(size = setSize, color = p.adjust),
+      alpha = 0.95
+    ) +
+
+    scale_size(range = c(2.5, 7), name = "Gene set size") +
+
+    scale_color_viridis_c(
+      option = "mako",
+      direction = -1,
+      trans = "sqrt",
+      limits = c(0, 0.05),
+      name = "Adj. p-value"
+    ) +
+
+    labs(
+      title = title,
+      x = "Normalized Enrichment Score (NES)",
+      y = NULL
+    ) +
+
+    theme_classic(base_size = 12) +
+    theme(
+      axis.text.y  = element_text(size = 9),
+      axis.title.x = element_text(size = 11),
+      plot.title   = element_text(face = "bold", size = 12),
+      legend.key.height = unit(0.6, "cm")
+    )
+
+  if (!is.null(out_file)) {
+    ggsave(out_file, plot = p, width = width, height = height, dpi = 300)
+  }
+
+  p
+}
+```
+
+*Draw and save the selected-terms lollipop (Panel F).*
+
+```{r, fig.width = 20 / 2.54, fig.height = 8 / 2.54}
+p <- plot_gsea_lollipop(
+  gsea_GO_BP,
+  terms_keep,
+  title = "Selected GO:BP terms — aging (AGED vs YOUNG)",
+  out_file = "processed_data/figures/Panel_F.pdf"
+)
+
+p
+
+ggsave(
+  filename = "processed_data/figures/Panel_F.pdf",
+  plot = p,
+  width  = 20 / 2.54,
+  height = 8 / 2.54,
+  device = cairo_pdf,
+  dpi = 300
+)
+```
+
+
+# 4. Expression of selected genes — Panel G (left), Panel K, Panel L
+
+*Per-gene VST plots for TERT, GLB1, LMNB1 (Panels G-left, K, L).*
+
+```{r, fig.width = 10 / 2.54, fig.height = 6 / 2.54}
+output_dir      <- "processed_data/figures"
+
+treatment_col   <- "Treatment"
+sampletype_col  <- "Sample_Type_split"
+gene_symbol_col <- "gene_name"
+sample_order    <- NULL
+
+de_csv <- "processed_data/results/DE_AGED_vs_YOUNG.csv"
+
+panel_files <- c(
+  "TERT"  = "Panel_G_left.pdf",
+  "GLB1"  = "Panel_K.pdf",
+  "LMNB1" = "Panel_L.pdf"
+)
+selected_genes <- names(panel_files)
+
+stopifnot(exists("dds"))
+
+pdf_width_cm  <- 10
+pdf_height_cm <- 6
+
+dot_size   <- 1.2
+dot_alpha  <- 0.90
+jitter_w   <- 0.18
+
+mean_size  <- 2.8
+sd_width   <- 0.12
+sd_lwd     <- 0.9
+
+condition_colors <- c(
+  "HT YOUNG"      = "#b9d987",
+  "HT AGED"       = "#1B7837",
+  "T4 GC YOUNG"   = "lightpink",
+  "T4 GC AGED"    = "orchid4",
+  "T4 MUT YOUNG"  = "#74acd0",
+  "T4 MUT AGED"   = "#2166AC",
+  "PD YOUNG"      = "#74acd0",
+  "PD AGED"       = "#2166AC"
+)
+
+condition_shapes <- setNames(rep(16, length(condition_colors)), names(condition_colors))
+condition_shapes[c("PD YOUNG", "PD AGED")] <- 17
+
+p_label <- function(p) {
+  dplyr::case_when(
+    is.na(p)  ~ NA_character_,
+    p < 0.001 ~ "P < 0.001",
+    p <= 0.2  ~ paste0("P=", formatC(round(p, 3), format = "f", digits = 3)),
+    TRUE      ~ "ns"
+  )
+}
+
+dir.create(output_dir, showWarnings = FALSE, recursive = TRUE)
+
+vsd <- vst(dds, blind = TRUE)
+expr_vst <- assay(vsd)
+
+if (!is.null(sample_order)) {
+  missing <- setdiff(sample_order, colnames(expr_vst))
+  if (length(missing) > 0) {
+    stop("sample_order contains samples not found in expr_vst colnames:\n",
+         paste(missing, collapse = ", "))
+  }
+  expr_vst <- expr_vst[, sample_order, drop = FALSE]
+}
+
+rd <- as.data.frame(rowData(dds))
+if ("gene_id" %in% colnames(rd)) {
+  rd <- rd %>% mutate(gene_id = as.character(gene_id))
+} else {
+  rd <- rd %>% rownames_to_column("gene_id") %>%
+    mutate(gene_id = as.character(gene_id))
+}
+
+if (!gene_symbol_col %in% colnames(rd)) {
+  stop("'", gene_symbol_col, "' not found in rowData(dds). Available columns:\n",
+       paste(colnames(rd), collapse = ", "))
+}
+
+gene_map <- rd %>%
+  transmute(
+    gene_id   = as.character(gene_id),
+    gene_name = as.character(.data[[gene_symbol_col]])
+  ) %>%
+  filter(!is.na(gene_name), gene_name != "", !is.na(gene_id), gene_id != "")
+
+selected_df <- tibble(gene_name = as.character(selected_genes)) %>%
+  filter(!is.na(gene_name), gene_name != "") %>%
+  inner_join(gene_map, by = "gene_name")
+
+if (nrow(selected_df) == 0) {
+  stop("None of the selected gene names matched your rowData(dds)$", gene_symbol_col, " column.")
+}
+
+gene_means <- rowMeans(expr_vst, na.rm = TRUE)
+names(gene_means) <- rownames(expr_vst)
+
+selected_best <- selected_df %>%
+  mutate(mean_vst = gene_means[match(gene_id, names(gene_means))]) %>%
+  group_by(gene_name) %>%
+  slice_max(order_by = mean_vst, n = 1, with_ties = FALSE) %>%
+  ungroup() %>%
+  filter(gene_id %in% rownames(expr_vst))
+
+if (nrow(selected_best) == 0) stop("After filtering, no selected genes remain for plotting.")
+
+selected_best <- selected_best %>%
+  mutate(gene_name = factor(gene_name, levels = unique(as.character(selected_genes)))) %>%
+  arrange(gene_name) %>%
+  mutate(gene_name = as.character(gene_name))
+
+meta <- as.data.frame(colData(dds)) %>%
+  rownames_to_column("sample")
+
+if (!treatment_col %in% colnames(meta)) {
+  stop("'", treatment_col, "' not found in colData(dds). Available columns:\n",
+       paste(colnames(meta), collapse = ", "))
+}
+if (!sampletype_col %in% colnames(meta)) {
+  stop("'", sampletype_col, "' not found in colData(dds). Available columns:\n",
+       paste(colnames(meta), collapse = ", "))
+}
+
+meta <- meta %>%
+  transmute(
+    sample = as.character(sample),
+    Treatment = as.character(.data[[treatment_col]]),
+    Sample_Type_split = as.character(.data[[sampletype_col]])
+  ) %>%
+  mutate(
+    Treatment = factor(Treatment, levels = c("YOUNG", "AGED")),
+    Condition = paste(Sample_Type_split, Treatment)
+  )
+
+meta$Condition <- factor(meta$Condition, levels = names(condition_colors))
+
+if (!file.exists(de_csv)) {
+  stop("DE table not found: ", de_csv,
+       "\nSet `de_csv` to the file your pipeline wrote ",
+       "(e.g. processed_data/results/DE_TreatmentOnly_AGED_vs_YOUNG.csv).")
+}
+
+de_tbl <- readr::read_csv(de_csv, show_col_types = FALSE)
+
+stopifnot(all(c("gene_name", "padj") %in% colnames(de_tbl)))
+
+padj_by_gene <- de_tbl %>%
+  filter(!is.na(gene_name), gene_name != "") %>%
+  group_by(gene_name) %>%
+  summarise(padj = suppressWarnings(min(padj, na.rm = TRUE)), .groups = "drop") %>%
+  mutate(padj = ifelse(is.finite(padj), padj, NA_real_))
+
+lookup_padj <- function(gn) {
+  out <- padj_by_gene$padj[match(gn, padj_by_gene$gene_name)]
+  if (length(out) == 0) NA_real_ else out
+}
+
+summarise_mean_sd_treatment <- function(df) {
+  df %>%
+    group_by(Treatment) %>%
+    summarise(
+      mean = mean(vst, na.rm = TRUE),
+      sd   = sd(vst, na.rm = TRUE),
+      .groups = "drop"
+    )
+}
+
+make_gene_plot <- function(gene_name) {
+
+  rowg <- selected_best %>% filter(gene_name == !!gene_name) %>% slice(1)
+  if (nrow(rowg) == 0) return(NULL)
+  gid <- rowg$gene_id
+
+  df <- tibble(
+    sample = colnames(expr_vst),
+    vst = as.numeric(expr_vst[gid, colnames(expr_vst)])
+  ) %>%
+    left_join(meta, by = "sample") %>%
+    filter(!is.na(Treatment), !is.na(Condition), is.finite(vst))
+
+  if (nrow(df) == 0) return(NULL)
+
+  df_sum <- summarise_mean_sd_treatment(df)
+
+  p_adj <- lookup_padj(gene_name)
+  lab   <- p_label(p_adj)
+
+  y_max <- max(c(df$vst, df_sum$mean + df_sum$sd), na.rm = TRUE)
+  y_min <- min(c(df$vst, df_sum$mean - df_sum$sd), na.rm = TRUE)
+  y_pos <- y_max + 0.14 * (y_max - y_min + 1e-6)
+
+  g <- ggplot(df, aes(x = Treatment, y = vst)) +
+
+    geom_errorbar(
+      data = df_sum,
+      aes(x = Treatment, y = mean, ymin = mean - sd, ymax = mean + sd),
+      width = sd_width,
+      linewidth = sd_lwd,
+      color = "grey20",
+      inherit.aes = FALSE
+    ) +
+    geom_point(
+      data = df_sum,
+      aes(x = Treatment, y = mean),
+      size = mean_size,
+      shape = 21,
+      stroke = 0.7,
+      fill = "white",
+      color = "grey10",
+      inherit.aes = FALSE
+    ) +
+
+    geom_jitter(
+      aes(color = Condition, shape = Condition),
+      width = jitter_w,
+      height = 0,
+      size = dot_size,
+      alpha = dot_alpha
+    ) +
+    scale_color_manual(values = condition_colors, drop = FALSE, name = "Group") +
+    scale_shape_manual(values = condition_shapes, drop = FALSE, name = "Group") +
+    theme_prism(base_family = "sans") +
+    theme(
+      legend.position = "right",
+      axis.title.x = element_blank(),
+      axis.title.y = element_text(size = 9),
+      axis.text.x  = element_text(size = 9),
+      axis.text.y  = element_text(size = 8),
+      plot.title   = element_text(size = 10, face = "bold"),
+      plot.margin  = margin(5.5, 10, 5.5, 5.5)
+    ) +
+    labs(
+      title = gene_name,
+      y = "VST normalized counts"
+    )
+
+  if (!is.na(lab)) {
+    g <- g +
+      annotate("segment", x = 1, xend = 2, y = y_pos, yend = y_pos, linewidth = 0.6) +
+      annotate("text", x = 1.5, y = y_pos + 0.03 * (y_max - y_min + 1e-6),
+               label = lab, size = 3) +
+      coord_cartesian(
+        ylim = c(NA, y_pos + 0.10 * (y_max - y_min + 1e-6)),
+        clip = "off"
+      )
+  }
+
+  g
+}
+
+plots <- setNames(lapply(selected_best$gene_name, make_gene_plot),
+                  selected_best$gene_name)
+plots <- plots[!vapply(plots, is.null, logical(1))]
+
+if (length(plots) == 0) stop("No plots were generated (check selected_genes and metadata filters).")
+
+for (gn in names(plots)) {
+  fname <- unname(panel_files[gn])
+  if (is.na(fname)) {
+    warning("No output filename mapped for gene '", gn, "' — skipping.")
+    next
+  }
+  out_pdf <- file.path(output_dir, fname)
+  ggsave(
+    filename = out_pdf,
+    plot     = plots[[gn]],
+    width    = pdf_width_cm / 2.54,
+    height   = pdf_height_cm / 2.54,
+    device   = cairo_pdf
+  )
+  print(plots[[gn]])  
+  message("Saved: ", out_pdf)
+}
+```
+
+# 7. Telomerase activity (EXTEND) — Panel G (right)
+
+## 7.1 EXTEND functions
+
+*EXTEND telomerase-scoring functions.*
+
+```{r EXTEND code}
+InputData <- function(data){
+
+  if(is.matrix(data)){
+
+    Name = as.character(rownames(data))
+
+    data = data.frame(Name,data)
+
+    row.names(data)=NULL
+
+    IterativeRS(data)
+
+  }else{
+
+    print("Wrong Input: Please Enter the data in matrix form where Row Names correspond to genes and column Names correspond to Samples")
+
+  }
+}
+
+IterativeRS <- function(data){
+
+  Datasize = nrow(data)
+
+  genes = c('C18orf54','CCT6P1','CEP72','POLE2','MCM4','HELLS','TERC','CCT6AP1','C21orf81','LOC81691','AC004381.6','ANKRD20A11P','EHMT2','LIN9','PAXIP1','TERT')
+
+  idx=match(genes,data[,1])
+
+  DataRanks = data.frame(genes,rank(data[,2])[idx])
+
+  colnames(DataRanks)=c('Genes',colnames(data)[2])
+
+  for(j in 3:ncol(data)){
+
+    sub = data.frame(rank(data[,j])[idx])
+
+    colnames(sub)=colnames(data)[j]
+
+    DataRanks = cbind(DataRanks,sub)
+
+  }
+
+  row.names(DataRanks)=DataRanks$Genes
+
+  DataRanks = DataRanks[,-1]
+
+  DataRanks2 = DataRanks[complete.cases(DataRanks),]
+
+  TERTrank = match("TERT",rownames(DataRanks2))
+
+  TERCrank = match("TERC",rownames(DataRanks2))
+
+  if(!is.na(TERCrank) & !is.na(TERTrank)){
+
+    ComponentAndMarkerFunction(DataRanks2,TERTrank,TERCrank,Datasize)
+
+  }else if(is.na(TERCrank) & !is.na(TERTrank)){
+
+    ComponentOneAndMarkerFunction(DataRanks2,TERTrank,Datasize)
+
+  }else if(is.na(TERTrank) & !is.na(TERCrank)){
+
+    ComponentTwoAndMarkerFunction(DataRanks2,TERCrank,Datasize)
+
+  }else if(is.na(TERTrank) & is.na(TERCrank)){
+
+    MarkerFunction(DataRanks2,Datasize)
+
+  }
+
+}
+
+ComponentTwoAndMarkerFunction <- function(DataRanks2,TERCrank,Datasize){
+
+  DataRanks3 = DataRanks2
+  DataRanks3 = 10000*DataRanks3/Datasize
+  CumSum = data.frame(colSums(DataRanks3, na.rm = FALSE, dims = 1))
+  colnames(CumSum)[1]='RawRankSum'
+  SampleID = rownames(CumSum)
+  CumSum1 = data.frame(SampleID,CumSum)
+  row.names(CumSum1)=NULL
+
+  DataRanks4 = DataRanks3
+  DataRanks4 = DataRanks4/nrow(DataRanks4)
+
+  CumSum = data.frame(colSums(DataRanks4, na.rm = FALSE, dims = 1))
+  colnames(CumSum)[1]='NormRankSum'
+  SampleID = rownames(CumSum)
+  CumSum2 = data.frame(SampleID,CumSum)
+  row.names(CumSum2)=NULL
+  CumSum2$NormRankSum = (CumSum2$NormRankSum-min(CumSum2$NormRankSum))/(max(CumSum2$NormRankSum)-min(CumSum2$NormRankSum))
+  CumSumAll = merge(CumSum1,CumSum2,by='SampleID')
+  TERCrank = match("TERC",rownames(DataRanks3))
+  Correl3 = as.numeric(cor.test(as.numeric(CumSum1$RawRankSum),as.numeric(DataRanks3[TERCrank,]),method='spearman')$estimate)
+  PenalizingFactor = 1-Correl3
+  DataRanks3[TERCrank,] = DataRanks3[TERCrank,]/PenalizingFactor
+
+  CumSum = data.frame(colSums (DataRanks3, na.rm = FALSE, dims = 1))
+  SampleID = rownames(CumSum)
+
+  CumSum3 = data.frame(SampleID,CumSum)
+  row.names(CumSum3)=NULL
+  colnames(CumSum3)[2]='RawEXTENDScores'
+
+  DataRanks5 = DataRanks3
+  DataRanks5 = DataRanks5/nrow(DataRanks5)
+
+  CumSum = data.frame(colSums(DataRanks5, na.rm = FALSE, dims = 1))
+  colnames(CumSum)[1]='NormEXTENDScores'
+  SampleID = rownames(CumSum)
+  CumSum4 = data.frame(SampleID,CumSum)
+  row.names(CumSum4)=NULL
+  CumSum4$NormEXTENDScores = (CumSum4$NormEXTENDScores-min(CumSum4$NormEXTENDScores))/(max(CumSum4$NormEXTENDScores)-min(CumSum4$NormEXTENDScores))
+  CumSumFinal = merge(CumSum3,CumSum4,by='SampleID')
+
+  write.table(CumSumFinal,'TelomeraseScores.txt',sep='\t',quote=FALSE,row.names=FALSE)
+  print("Finished Computation of Telomerase Activity")
+
+}
+
+ComponentOneAndMarkerFunction <- function(DataRanks2,TERTrank,Datasize){
+
+  DataRanks3 = DataRanks2
+  DataRanks3 = 10000*DataRanks3/Datasize
+  CumSum = data.frame(colSums(DataRanks3, na.rm = FALSE, dims = 1))
+  colnames(CumSum)[1]='RawRankSum'
+  SampleID = rownames(CumSum)
+  CumSum1 = data.frame(SampleID,CumSum)
+  row.names(CumSum1)=NULL
+
+  DataRanks4 = DataRanks3
+  DataRanks4 = DataRanks4/nrow(DataRanks4)
+
+  CumSum = data.frame(colSums(DataRanks4, na.rm = FALSE, dims = 1))
+  colnames(CumSum)[1]='NormRankSum'
+  SampleID = rownames(CumSum)
+  CumSum2 = data.frame(SampleID,CumSum)
+  row.names(CumSum2)=NULL
+  CumSum2$NormRankSum = (CumSum2$NormRankSum-min(CumSum2$NormRankSum))/(max(CumSum2$NormRankSum)-min(CumSum2$NormRankSum))
+  CumSumAll = merge(CumSum1,CumSum2,by='SampleID')
+  TERTrank = match("TERT",rownames(DataRanks3))
+  Correl3 = as.numeric(cor.test(as.numeric(CumSum1$RawRankSum),as.numeric(DataRanks3[TERTrank,]),method='spearman')$estimate)
+  PenalizingFactor = 1-Correl3
+  DataRanks3[TERTrank,] = DataRanks3[TERTrank,]/PenalizingFactor
+
+  CumSum = data.frame(colSums (DataRanks3, na.rm = FALSE, dims = 1))
+  SampleID = rownames(CumSum)
+
+  CumSum3 = data.frame(SampleID,CumSum)
+  row.names(CumSum3)=NULL
+  colnames(CumSum3)[2]='RawEXTENDScores'
+
+  DataRanks5 = DataRanks3
+  DataRanks5 = DataRanks5/nrow(DataRanks5)
+
+  CumSum = data.frame(colSums(DataRanks5, na.rm = FALSE, dims = 1))
+  colnames(CumSum)[1]='NormEXTENDScores'
+  SampleID = rownames(CumSum)
+  CumSum4 = data.frame(SampleID,CumSum)
+  row.names(CumSum4)=NULL
+  CumSum4$NormEXTENDScores = (CumSum4$NormEXTENDScores-min(CumSum4$NormEXTENDScores))/(max(CumSum4$NormEXTENDScores)-min(CumSum4$NormEXTENDScores))
+  CumSumFinal = merge(CumSum3,CumSum4,by='SampleID')
+
+  write.table(CumSumFinal,'TelomeraseScores.txt',sep='\t',quote=FALSE,row.names=FALSE)
+  print("Finished Computation of Telomerase Activity")
+
+}
+
+ComponentAndMarkerFunction <- function(DataRanks2,TERTrank,TERCrank,Datasize){
+
+  TM_Facts = DataRanks2[c(TERTrank,TERCrank),]
+  TM_Facts = t(TM_Facts)
+
+  TM_FactsMaxAll = data.frame(rownames(TM_Facts)[1],max(TM_Facts[1,1],TM_Facts[1,2]))
+  colnames(TM_FactsMaxAll)=c('SampleID','Max')
+  for(i in 2:nrow(TM_Facts)){
+    TM_FactsMax = data.frame(rownames(TM_Facts)[i],max(TM_Facts[i,1],TM_Facts[i,2]))
+    colnames(TM_FactsMax)=c('SampleID','Max')
+    TM_FactsMaxAll = rbind(TM_FactsMaxAll,TM_FactsMax)
+  }
+
+  DataRanks3 = DataRanks2[-c(TERCrank,TERTrank),]
+  DataRanks3 = t(DataRanks3)
+  SampleID = rownames(DataRanks3)
+  DataRanks3 = data.frame(SampleID,DataRanks3)
+  row.names(DataRanks3) = NULL
+  DataRanks3 = merge(TM_FactsMaxAll,DataRanks3,by='SampleID')
+
+  row.names(DataRanks3) = DataRanks3$SampleID
+  DataRanks3 = DataRanks3[,-1]
+  DataRanks3 = t(DataRanks3)
+
+  DataRanks3 = 10000*DataRanks3/nrow(data)
+  CumSum = data.frame(colSums(DataRanks3, na.rm = FALSE, dims = 1))
+  colnames(CumSum)[1]='RawRankSum'
+  SampleID = rownames(CumSum)
+  CumSum1 = data.frame(SampleID,CumSum)
+  row.names(CumSum1)=NULL
+
+  DataRanks4 = DataRanks3
+  DataRanks4 = DataRanks4/nrow(DataRanks4)
+
+  CumSum = data.frame(colSums(DataRanks4, na.rm = FALSE, dims = 1))
+  colnames(CumSum)[1]='NormRankSum'
+  SampleID = rownames(CumSum)
+  CumSum2 = data.frame(SampleID,CumSum)
+  row.names(CumSum2)=NULL
+  CumSum2$NormRankSum = (CumSum2$NormRankSum-min(CumSum2$NormRankSum))/(max(CumSum2$NormRankSum)-min(CumSum2$NormRankSum))
+  CumSumAll = merge(CumSum1,CumSum2,by='SampleID')
+
+  Maxrank = match("Max",rownames(DataRanks3))
+  Correl3 = as.numeric(cor.test(as.numeric(CumSum1$RawRankSum),as.numeric(DataRanks3[Maxrank,]),method='spearman')$estimate)
+
+  PenalizingFactor = 1-Correl3
+  DataRanks3[Maxrank,] = DataRanks3[Maxrank,]/PenalizingFactor
+
+  CumSum = data.frame(colSums (DataRanks3, na.rm = FALSE, dims = 1))
+  SampleID = rownames(CumSum)
+
+  CumSum3 = data.frame(SampleID,CumSum)
+  row.names(CumSum3)=NULL
+  colnames(CumSum3)[2]='RawEXTENDScores'
+
+  DataRanks5 = DataRanks3
+  DataRanks5 = DataRanks5/nrow(DataRanks5)
+
+  CumSum = data.frame(colSums(DataRanks5, na.rm = FALSE, dims = 1))
+  colnames(CumSum)[1]='NormEXTENDScores'
+  SampleID = rownames(CumSum)
+  CumSum4 = data.frame(SampleID,CumSum)
+  row.names(CumSum4)=NULL
+  CumSum4$NormEXTENDScores = (CumSum4$NormEXTENDScores-min(CumSum4$NormEXTENDScores))/(max(CumSum4$NormEXTENDScores)-min(CumSum4$NormEXTENDScores))
+  CumSumFinal = merge(CumSum3,CumSum4,by='SampleID')
+
+  write.table(CumSumFinal,'TelomeraseScores.txt',sep='\t',quote=FALSE,row.names=FALSE)
+  print("Finished Computation of Telomerase Activity")
+
+}
+
+MarkerFunction <- function(DataRanks2,Datasize){
+
+  DataRanks3 = DataRanks2
+  DataRanks3 = 10000*DataRanks3/Datasize
+  CumSum = data.frame(colSums(DataRanks3, na.rm = FALSE, dims = 1))
+  colnames(CumSum)[1]='RawRankSum'
+  SampleID = rownames(CumSum)
+  CumSum1 = data.frame(SampleID,CumSum)
+  row.names(CumSum1)=NULL
+
+  DataRanks4 = DataRanks3
+  DataRanks4 = DataRanks4/nrow(DataRanks4)
+
+  CumSum = data.frame(colSums(DataRanks4, na.rm = FALSE, dims = 1))
+  colnames(CumSum)[1]='NormRankSum'
+  SampleID = rownames(CumSum)
+  CumSum2 = data.frame(SampleID,CumSum)
+  row.names(CumSum2)=NULL
+  CumSum2$NormRankSum = (CumSum2$NormRankSum-min(CumSum2$NormRankSum))/(max(CumSum2$NormRankSum)-min(CumSum2$NormRankSum))
+  CumSumAll = merge(CumSum1,CumSum2,by='SampleID')
+  colnames(CumSumAll)[2:3]=c('RawEXTENDScores','NormEXTENDScores')
+
+  write.table(CumSumAll,'TelomeraseScores.txt',sep='\t',quote=FALSE,row.names=FALSE)
+  print("Finished Computation of Telomerase Activity")
+
+}
+
+RunEXTEND = function(data){
+
+  InputData(data)
+
+}
+```
+
+## 7.2 EXTEND scoring and plot
+
+*Compute EXTEND scores and draw Panel G-right.*
+
+```{r, fig.width = 10 / 2.54, fig.height = 6 / 2.54}
+fig_dir         <- "processed_data/figures"
+results_dir     <- "processed_data/results"
+
+treatment_col   <- "Treatment"
+sampletype_col  <- "Sample_Type_split"
+gene_symbol_col <- "gene_name"
+sample_order    <- NULL
+
+pdf_width_cm  <- 10
+pdf_height_cm <- 6
+
+dot_size   <- 1.2
+dot_alpha  <- 0.90
+jitter_w   <- 0.18
+
+mean_size  <- 2.8
+sd_width   <- 0.12
+sd_lwd     <- 0.9
+
+condition_colors <- c(
+  "HT YOUNG"      = "#b9d987",
+  "HT AGED"       = "#1B7837",
+  "T4 GC YOUNG"   = "lightpink",
+  "T4 GC AGED"    = "orchid4",
+  "T4 MUT YOUNG"  = "#74acd0",
+  "T4 MUT AGED"   = "#2166AC",
+  "PD YOUNG"      = "#74acd0",
+  "PD AGED"       = "#2166AC"
+)
+
+condition_shapes <- setNames(rep(16, length(condition_colors)), names(condition_colors))
+condition_shapes[c("PD YOUNG", "PD AGED")] <- 17
+
+dir.create(fig_dir,     showWarnings = FALSE, recursive = TRUE)
+dir.create(results_dir, showWarnings = FALSE, recursive = TRUE)
+stopifnot(exists("dds"))
+
+vsd <- vst(dds, blind = TRUE)
+expr_vst <- assay(vsd)
+
+if (!is.null(sample_order)) {
+  missing <- setdiff(sample_order, colnames(expr_vst))
+  if (length(missing) > 0) {
+    stop("sample_order contains samples not found in expr_vst colnames:\n",
+         paste(missing, collapse = ", "))
+  }
+  expr_vst <- expr_vst[, sample_order, drop = FALSE]
+}
+
+rd <- as.data.frame(rowData(dds))
+if ("gene_id" %in% colnames(rd)) {
+  rd <- rd %>% mutate(gene_id = as.character(gene_id))
+} else {
+  rd <- rd %>% tibble::rownames_to_column("gene_id") %>% mutate(gene_id = as.character(gene_id))
+}
+
+if (!gene_symbol_col %in% colnames(rd)) {
+  stop("'", gene_symbol_col, "' not found in rowData(dds). Available columns:\n",
+       paste(colnames(rd), collapse = ", "))
+}
+
+gene_map <- rd %>%
+  transmute(gene_id = as.character(gene_id),
+            gene_name = as.character(.data[[gene_symbol_col]])) %>%
+  filter(!is.na(gene_id), gene_id != "", !is.na(gene_name), gene_name != "") %>%
+  filter(gene_id %in% rownames(expr_vst))
+
+if (nrow(gene_map) == 0) stop("No gene_ids from rowData matched rownames(expr_vst).")
+
+gene_means <- rowMeans(expr_vst, na.rm = TRUE)
+names(gene_means) <- rownames(expr_vst)
+
+gene_map_best <- gene_map %>%
+  mutate(mean_vst = gene_means[match(gene_id, names(gene_means))]) %>%
+  group_by(gene_name) %>%
+  slice_max(order_by = mean_vst, n = 1, with_ties = FALSE) %>%
+  ungroup()
+
+expr_sym <- expr_vst[gene_map_best$gene_id, , drop = FALSE]
+expr_sym <- as.matrix(expr_sym)
+storage.mode(expr_sym) <- "numeric"
+rownames(expr_sym) <- gene_map_best$gene_name
+expr_sym <- expr_sym[!duplicated(rownames(expr_sym)), , drop = FALSE]
+
+meta <- as.data.frame(colData(dds)) %>%
+  tibble::rownames_to_column("sample")
+
+if (!treatment_col %in% colnames(meta)) {
+  stop("'", treatment_col, "' not found in colData(dds). Available:\n",
+       paste(colnames(meta), collapse = ", "))
+}
+if (!sampletype_col %in% colnames(meta)) {
+  stop("'", sampletype_col, "' not found in colData(dds). Available:\n",
+       paste(colnames(meta), collapse = ", "))
+}
+
+meta <- meta %>%
+  transmute(
+    sample = as.character(sample),
+    Treatment = factor(as.character(.data[[treatment_col]]), levels = c("YOUNG", "AGED")),
+    Sample_Type_split = as.character(.data[[sampletype_col]]),
+    Batch = as.factor(Batch)
+  ) %>%
+  mutate(Condition = paste(Sample_Type_split, Treatment))
+
+meta$Condition <- factor(meta$Condition, levels = names(condition_colors))
+
+EXTEND_genes <- c(
+  "C18orf54","CCT6P1","CEP72","POLE2","MCM4","HELLS","TERC","CCT6AP1",
+  "C21orf81","LOC81691","AC004381.6","ANKRD20A11P","EHMT2","LIN9","PAXIP1","TERT"
+)
+
+extend_score <- function(expr_mat, genes = EXTEND_genes) {
+  stopifnot(is.matrix(expr_mat))
+  Datasize <- nrow(expr_mat)
+
+  idx <- match(genes, rownames(expr_mat))
+  keep <- which(!is.na(idx))
+  if (length(keep) < 2) stop("Too few EXTEND genes found in expr_sym: ", length(keep))
+
+  ranks <- apply(expr_mat, 2, rank, ties.method = "average")
+  ranks <- as.matrix(ranks)
+
+  DataRanks2 <- ranks[idx[keep], , drop = FALSE]
+  rownames(DataRanks2) <- genes[keep]
+
+  TERTrank <- match("TERT", rownames(DataRanks2))
+  TERCrank <- match("TERC", rownames(DataRanks2))
+
+  cs <- function(x) colSums(as.matrix(x), na.rm = FALSE)
+
+  if (!is.na(TERTrank) && !is.na(TERCrank)) {
+    TM_Facts <- t(DataRanks2[c(TERTrank, TERCrank), , drop = FALSE])
+    TM_Max <- apply(TM_Facts, 1, max)
+
+    Markers <- t(DataRanks2[-c(TERTrank, TERCrank), , drop = FALSE])
+    DataRanks3 <- rbind(Max = TM_Max, t(Markers))
+
+    DataRanks3 <- 10000 * DataRanks3 / Datasize
+    RawRankSum <- cs(DataRanks3)
+
+    Correl3 <- suppressWarnings(cor(RawRankSum, as.numeric(DataRanks3["Max", ]), method = "spearman"))
+    PenalizingFactor <- 1 - Correl3
+    if (!is.finite(PenalizingFactor) || PenalizingFactor == 0) PenalizingFactor <- 1
+    DataRanks3["Max", ] <- DataRanks3["Max", ] / PenalizingFactor
+
+    RawEXTEND <- cs(DataRanks3)
+    DataRanks5 <- DataRanks3 / nrow(DataRanks3)
+    NormEXTEND <- cs(DataRanks5)
+    NormEXTEND <- (NormEXTEND - min(NormEXTEND)) / (max(NormEXTEND) - min(NormEXTEND))
+
+  } else if (is.na(TERCrank) && !is.na(TERTrank)) {
+    DataRanks3 <- 10000 * DataRanks2 / Datasize
+    RawRankSum <- cs(DataRanks3)
+
+    Correl3 <- suppressWarnings(cor(RawRankSum, as.numeric(DataRanks3[TERTrank, ]), method = "spearman"))
+    PenalizingFactor <- 1 - Correl3
+    if (!is.finite(PenalizingFactor) || PenalizingFactor == 0) PenalizingFactor <- 1
+    DataRanks3[TERTrank, ] <- DataRanks3[TERTrank, ] / PenalizingFactor
+
+    RawEXTEND <- cs(DataRanks3)
+    DataRanks5 <- DataRanks3 / nrow(DataRanks3)
+    NormEXTEND <- cs(DataRanks5)
+    NormEXTEND <- (NormEXTEND - min(NormEXTEND)) / (max(NormEXTEND) - min(NormEXTEND))
+
+  } else if (is.na(TERTrank) && !is.na(TERCrank)) {
+    DataRanks3 <- 10000 * DataRanks2 / Datasize
+    RawRankSum <- cs(DataRanks3)
+
+    Correl3 <- suppressWarnings(cor(RawRankSum, as.numeric(DataRanks3[TERCrank, ]), method = "spearman"))
+    PenalizingFactor <- 1 - Correl3
+    if (!is.finite(PenalizingFactor) || PenalizingFactor == 0) PenalizingFactor <- 1
+    DataRanks3[TERCrank, ] <- DataRanks3[TERCrank, ] / PenalizingFactor
+
+    RawEXTEND <- cs(DataRanks3)
+    DataRanks5 <- DataRanks3 / nrow(DataRanks3)
+    NormEXTEND <- cs(DataRanks5)
+    NormEXTEND <- (NormEXTEND - min(NormEXTEND)) / (max(NormEXTEND) - min(NormEXTEND))
+
+  } else {
+    DataRanks3 <- 10000 * DataRanks2 / Datasize
+    RawEXTEND <- cs(DataRanks3)
+
+    DataRanks4 <- DataRanks3 / nrow(DataRanks3)
+    NormEXTEND <- cs(DataRanks4)
+    NormEXTEND <- (NormEXTEND - min(NormEXTEND)) / (max(NormEXTEND) - min(NormEXTEND))
+  }
+
+  tibble(
+    sample = names(RawEXTEND),
+    RawEXTENDScores = as.numeric(RawEXTEND),
+    NormEXTENDScores = as.numeric(NormEXTEND)
+  )
+}
+
+extend_df <- extend_score(expr_sym)
+
+write.table(extend_df, file.path(results_dir, "TelomeraseScores.txt"),
+            sep = "\t", quote = FALSE, row.names = FALSE)
+
+plot_df <- extend_df %>%
+  left_join(meta, by = "sample") %>%
+  filter(!is.na(Treatment), !is.na(Condition), is.finite(NormEXTENDScores))
+
+sum_df <- plot_df %>%
+  group_by(Treatment) %>%
+  summarise(mean = mean(NormEXTENDScores), sd = sd(NormEXTENDScores), .groups = "drop") %>%
+  mutate(sd = ifelse(is.na(sd), 0, sd))
+
+fit <- lm(NormEXTENDScores ~ Sample_Type_split + Treatment, data = plot_df)
+
+p_raw <- summary(fit)$coefficients["TreatmentAGED","Pr(>|t|)"]
+
+p_label <- function(p) {
+  dplyr::case_when(
+    is.na(p)  ~ NA_character_,
+    p < 0.001 ~ "P < 0.001",
+    p <= 0.2  ~ paste0("P=", formatC(round(p, 3), format = "f", digits = 3)),
+    TRUE      ~ "ns"
+  )
+}
+
+lab <- p_label(p_raw)
+
+title_txt <- "EXTEND telomerase activity score"
+
+y_max <- max(c(plot_df$NormEXTENDScores, sum_df$mean + sum_df$sd), na.rm = TRUE)
+y_min <- min(c(plot_df$NormEXTENDScores, sum_df$mean - sum_df$sd), na.rm = TRUE)
+y_pos <- y_max + 0.14 * (y_max - y_min + 1e-6)
+
+p <- ggplot(plot_df, aes(x = Treatment, y = NormEXTENDScores)) +
+  geom_errorbar(
+    data = sum_df,
+    aes(x = Treatment, y = mean, ymin = mean - sd, ymax = mean + sd),
+    width = sd_width,
+    linewidth = sd_lwd,
+    color = "grey20",
+    inherit.aes = FALSE
+  ) +
+  geom_point(
+    data = sum_df,
+    aes(x = Treatment, y = mean),
+    size = mean_size,
+    shape = 21,
+    stroke = 0.7,
+    fill = "white",
+    color = "grey10",
+    inherit.aes = FALSE
+  ) +
+  geom_jitter(
+    aes(color = Condition, shape = Condition),
+    width = jitter_w,
+    height = 0,
+    size = dot_size,
+    alpha = dot_alpha
+  ) +
+  scale_color_manual(values = condition_colors, drop = FALSE, name = "Group") +
+  scale_shape_manual(values = condition_shapes, drop = FALSE, name = "Group") +
+  theme_prism(base_family = "sans") +
+  theme(
+    legend.position = "right",
+    axis.title.x = element_blank(),
+    axis.title.y = element_text(size = 9),
+    axis.text.x  = element_text(size = 9),
+    axis.text.y  = element_text(size = 8),
+    plot.title   = element_text(size = 10, face = "bold"),
+    plot.margin  = margin(5.5, 10, 5.5, 5.5)
+  ) +
+  labs(
+    title = title_txt,
+    y = "EXTEND score (normalized)"
+  )
+
+if (!is.na(lab)) {
+  p <- p +
+    annotate("segment", x = 1, xend = 2, y = y_pos, yend = y_pos, linewidth = 0.6) +
+    annotate("text", x = 1.5, y = y_pos + 0.03 * (y_max - y_min + 1e-6),
+             label = lab, size = 3) +
+    coord_cartesian(
+      ylim = c(NA, y_pos + 0.10 * (y_max - y_min + 1e-6)),
+      clip = "off"
+    )
+}
+
+pdf_file <- file.path(fig_dir, "Panel_G_right.pdf")
+
+ggsave(pdf_file, p, width = pdf_width_cm/2.54, height = pdf_height_cm/2.54, device = cairo_pdf)
+print(p)  
+
+message("Saved: ", pdf_file)
+message("Saved: ", file.path(results_dir, "TelomeraseScores.txt"))
+```
+
+*Session information.*
+
+```{r}
+sessionInfo()
+```

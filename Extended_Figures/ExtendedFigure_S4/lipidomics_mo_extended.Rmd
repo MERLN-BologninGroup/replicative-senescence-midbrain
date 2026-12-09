@@ -1,0 +1,1115 @@
+---
+title: "Extended Figure S4 — Lipid category abundance with limma tests, WGCNA module-trait models, bootstrap stability and module expression in young vs aged midbrain organoids"
+author: "Cora, Virginia (MERLN)"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+*Set global chunk options and create the output folders.*
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+dir.create("processed_data", showWarnings = FALSE)
+for (sub in c("datasets", "figures", "results")) dir.create(file.path("processed_data", sub), showWarnings = FALSE)
+```
+
+## DATA PREPARATION (from Lipidomics.Rmd)
+
+*Create the output folders for datasets, figures and results.*
+
+```{r create-folder}
+for (f in file.path("processed_data", c("datasets", "figures", "results")))
+  dir.create(f, recursive = TRUE, showWarnings = FALSE)
+```
+
+*Load the required packages.*
+
+```{r packages}
+library(dplyr); library(tidyr); library(stringr); library(purrr); library(tibble)
+library(ggplot2); library(patchwork); library(ggpubr)
+library(grid)
+library(limma)
+```
+
+*Read the lipid table and sample sheet, rename samples and drop unused columns.*
+
+```{r load data}
+input_file <- "raw_data/Lipid_IDs.csv"
+meta_file <- "raw_data/Sample_ID.csv"
+
+raw <- read.csv2(input_file, check.names = F)
+meta <- read.csv2(meta_file, check.names = F, fileEncoding = "UTF-8-BOM")
+
+sample_cols <- meta$Sample_name
+sample_cols_noQC <- sample_cols[!sample_cols %in% c("QC_B", "QC_M", "QC_E")]
+
+colnames(raw)[match(meta$Sample_ID, colnames(raw))] <- sample_cols
+
+drop_cols <- c(
+  "lib m/z", "exact mass", "ppm", "avg RT", "min RT", "max RT",
+  "ident count", "QC Lipid", "AGED", "OLD", "Young", 
+  "QC Lipid_avg", "AGED_avg", "OLD_avg", "Young_avg", 
+  "QC Lipid_sd", "AGED_sd", "OLD_sd", "Young_sd",
+  "Comment", "Polarity"
+)
+
+raw <- raw[, !(colnames(raw) %in% drop_cols)]
+
+raw <- raw %>%
+  mutate(
+    new_name = if_else(
+      str_detect(name, "^[A-Za-z]"),         
+      name,                                 
+      str_c(`subclass-abbreviation`, name, sep = " ")
+    ),
+    full_name = apply(raw[, 1:14], 1, function(x)
+      paste(na.omit(x), collapse = "_")
+    )
+  )
+
+raw[, sample_cols] <- lapply(raw[, sample_cols], as.numeric)
+```
+
+*Remove QC samples and lipids detected in fewer than 35% of samples.*
+
+```{r basic fitering}
+n_samples <- length(sample_cols_noQC)
+threshold <- 0.35 * n_samples
+
+raw_noQC <- raw %>%
+  select(-c("QC_B", "QC_M", "QC_E"))
+
+nonzero_counts <- rowSums(raw_noQC[, sample_cols_noQC] != 0, na.rm = TRUE)
+
+raw_filtered <- raw_noQC[nonzero_counts >= threshold, ]
+
+cat("Kept", nrow(raw_filtered), "lipids out of", nrow(raw_noQC),
+    "(", round(100 * nrow(raw_filtered)/nrow(raw_noQC), 1), "%)\n")
+```
+
+*Reshape to long format, annotate line, passage and batch, and save.*
+
+```{r reshape the data and metadata annotation}
+raw_long <- raw_filtered %>%
+  mutate(new_name = make.unique(new_name)) %>%
+  pivot_longer(
+    cols = all_of(sample_cols_noQC),           
+    names_to = "Sample_ID",               
+    values_to = "Intensity"              
+  )
+  
+
+annotate_metadata <- function(df) {
+  df %>%
+    mutate(
+      Line = case_when(
+        str_detect(Sample_ID, "A13") ~ "A13",
+        str_detect(Sample_ID, "338") ~ "338",
+        str_detect(Sample_ID, "GC") ~ "GC",
+        str_detect(Sample_ID, "MUT") ~ "MUT"
+      ),
+      Treatment = case_when(
+        str_detect(Sample_ID, "Y") ~ "YOUNG",
+        str_detect(Sample_ID, "O") ~ "AGED"
+      ),
+      Batch = case_when(
+        str_detect(Sample_ID, "B1") ~ "B1",
+        str_detect(Sample_ID, "B2") ~ "B2",
+        str_detect(Sample_ID, "B3") ~ "B3"
+      ),
+      Sample_Type_split = case_when(
+        str_detect(Sample_ID, "A13") ~ "HT",
+        str_detect(Sample_ID, "338") ~ "PD",
+        str_detect(Sample_ID, "GC") ~ "T4 GC",
+        str_detect(Sample_ID, "MUT") ~ "T4 MUT"
+      ),
+      Sample_Type = case_when(
+        str_detect(Sample_ID, "A13") ~ "HT",
+        str_detect(Sample_ID, "338") ~ "PD",
+        str_detect(Sample_ID, "GC") ~ "HT",
+        str_detect(Sample_ID, "MUT") ~ "PD"
+      ),
+      Condition = paste(Sample_Type, Treatment),
+      Condition_split = paste(Sample_Type_split, Treatment),
+      Condition_split_new = case_when(
+        Condition_split == "T4 MUT YOUNG" ~ "PD YOUNG",
+        Condition_split == "T4 MUT AGED" ~ "PD AGED",
+        TRUE ~ Condition_split
+      ),
+      Condition_split_GC = case_when(
+        Condition_split_new == "T4 MUT YOUNG" ~ "PD YOUNG",
+        Condition_split_new == "T4 MUT AGED" ~ "PD AGED",
+        Condition_split_new == "T4 GC YOUNG" ~ "GC YOUNG",
+        Condition_split_new == "T4 GC AGED" ~ "GC AGED",
+        TRUE ~ Condition_split_new
+      ),
+      Sample_ID_long = paste(Condition_split, Batch, sep = " ")
+    )
+}
+
+set_factor_levels <- function(df) {
+  df %>%
+    mutate(
+      Sample_ID = factor(Sample_ID, levels = c(
+  "A13_Y_B1", "A13_Y_B2", "A13_Y_B3",
+  "A13_O_B1", "A13_O_B2", "A13_O_B3",
+  "338_Y_B1", "338_Y_B2", "338_Y_B3",
+  "338_O_B1", "338_O_B2", "338_O_B3",
+  "T4GC_Y_B1", "T4GC_Y_B2", "T4GC_Y_B3",
+  "T4GC_O_B1", "T4GC_O_B2", "T4GC_O_B3",
+  "T4MUT_Y_B1", "T4MUT_Y_B2", "T4MUT_Y_B3",
+  "T4MUT_O_B1", "T4MUT_O_B2", "T4MUT_O_B3"
+)),
+      Condition = factor(Condition, levels = c("HT YOUNG", "HT AGED", "PD YOUNG", "PD AGED")),
+      Condition_split = factor(Condition_split, levels = c("HT YOUNG", "HT AGED", "T4 GC YOUNG", "T4 GC AGED", "T4 MUT YOUNG", "T4 MUT AGED", "PD YOUNG", "PD AGED")),
+      Sample_Type = factor(Sample_Type, levels = c("HT", "PD")),
+      Sample_Type_split = factor(Sample_Type_split, levels = c("HT", "T4 GC", "T4 MUT", "PD")),
+      Treatment = factor(Treatment, levels = c("YOUNG", "AGED")),
+      Condition_split_GC = factor(Condition_split_GC, levels = c(
+      "HT YOUNG", "HT AGED", "GC YOUNG", "GC AGED", "PD YOUNG", "PD AGED")),
+      Condition_split_new = factor(Condition_split_new, levels = c(
+      "HT YOUNG", "HT AGED", "T4 GC YOUNG", "T4 GC AGED", "PD YOUNG", "PD AGED"
+     ))
+  )  
+}
+
+raw_long <- annotate_metadata(raw_long)
+raw_long <- set_factor_levels(raw_long)
+names(raw_long) <- make.names(names(raw_long))
+
+cond_levels_4lines <- c(
+  "HT YOUNG", "HT AGED",
+  "T4 GC YOUNG", "T4 GC AGED",
+  "T4 MUT YOUNG", "T4 MUT AGED",
+  "PD YOUNG", "PD AGED"
+)
+
+write.csv(raw_long, "processed_data/datasets/lipidomics_ann.csv")
+```
+
+## PART 1 — Abundance figure
+
+*ExtFig4 a — lipid category abundance: log2 total intensity per category per sample, mean ± SD by condition.*
+
+```{r section1-data-prep}
+
+my_pairs_4lines <- list(
+  c("HT YOUNG",     "HT AGED"),
+  c("T4 GC YOUNG",  "T4 GC AGED"),
+  c("T4 MUT YOUNG", "T4 MUT AGED"),
+  c("PD YOUNG",     "PD AGED")
+)
+
+cond_levels_4lines <- c(
+  "HT YOUNG", "HT AGED",
+  "T4 GC YOUNG", "T4 GC AGED",
+  "T4 MUT YOUNG", "T4 MUT AGED",
+  "PD YOUNG", "PD AGED"
+)
+
+sample_class_raw <- raw_long %>%
+  mutate(
+    Intensity       = as.numeric(Intensity),
+    main.class    = str_squish(trimws(main.class)),
+    Condition_split = str_squish(trimws(as.character(Condition_split)))
+  ) %>%
+  filter(Condition_split %in% cond_levels_4lines) %>%
+  mutate(Condition_split = factor(Condition_split, levels = cond_levels_4lines)) %>%
+  group_by(category, main.class, Condition_split, Sample_ID_long) %>%
+  summarise(class_raw = sum(Intensity, na.rm = TRUE), .groups = "drop")
+
+sample_totals <- sample_class_raw %>%
+  group_by(category, Condition_split, Sample_ID_long) %>%
+  summarise(total_raw = sum(class_raw, na.rm = TRUE), .groups = "drop") %>%
+  mutate(total_log = log2(total_raw + 1))
+
+totals_sumstats <- sample_totals %>%
+  group_by(category, Condition_split) %>%
+  summarise(
+    mean_log = mean(total_log, na.rm = TRUE),
+    sd_log   = sd(total_log,   na.rm = TRUE),
+    n        = n(),
+    .groups  = "drop"
+  ) %>%
+  mutate(Condition_split = factor(Condition_split, levels = cond_levels_4lines))
+
+class_raw_means <- sample_class_raw %>%
+  group_by(category, main.class, Condition_split) %>%
+  summarise(mean_class_raw = mean(class_raw, na.rm = TRUE), .groups = "drop")
+
+total_raw_means <- class_raw_means %>%
+  group_by(category, Condition_split) %>%
+  summarise(mean_total_raw = sum(mean_class_raw, na.rm = TRUE), .groups = "drop")
+
+sumstats_class <- class_raw_means %>%
+  left_join(total_raw_means,  by = c("category", "Condition_split")) %>%
+  left_join(totals_sumstats %>% select(category, Condition_split, mean_log),
+            by = c("category", "Condition_split")) %>%
+  mutate(
+    proportion       = mean_class_raw / mean_total_raw,
+    log_contribution = proportion * mean_log
+  )
+```
+
+*Test AGED vs YOUNG per line on log2 category totals with limma.*
+
+```{r section1-statistics}
+
+cat_mat <- sample_totals %>%
+  dplyr::select(category, Sample_ID_long, total_log) %>%
+  tidyr::pivot_wider(names_from = Sample_ID_long, values_from = total_log) %>%
+  tibble::column_to_rownames("category") %>%
+  as.matrix()
+
+samp_cond <- sample_totals %>%
+  dplyr::distinct(Sample_ID_long, Condition_split)
+samp_cond <- samp_cond[match(colnames(cat_mat), samp_cond$Sample_ID_long), ]
+
+grp_cat    <- factor(make.names(as.character(samp_cond$Condition_split)))
+design_cat <- model.matrix(~ 0 + grp_cat)
+colnames(design_cat) <- levels(grp_cat)
+
+contr_names <- vapply(my_pairs_4lines,
+                      function(pr) paste0(make.names(pr[2]), " - ", make.names(pr[1])),
+                      character(1))
+contr_cat <- makeContrasts(contrasts = contr_names, levels = design_cat)
+fit_cat   <- eBayes(contrasts.fit(lmFit(cat_mat, design_cat), contr_cat))
+
+stats_log <- purrr::imap_dfr(my_pairs_4lines, function(pr, i) {
+  topTable(fit_cat, coef = i, number = Inf, sort.by = "none", confint = TRUE) %>%
+    tibble::rownames_to_column("category") %>%
+    dplyr::transmute(category, group1 = pr[1], group2 = pr[2],
+                     logFC, CI.L, CI.R, t,
+                     p.raw = P.Value, p.fdr_within_contrast = adj.P.Val)
+}) %>%
+  dplyr::mutate(p.signif = dplyr::case_when(
+    is.na(p.fdr_within_contrast)   ~ "",
+    p.fdr_within_contrast >= 0.05  ~ "ns",
+    p.fdr_within_contrast <  0.001 ~ "P<0.001",
+    TRUE ~ sprintf("P=%.2g", p.fdr_within_contrast)
+  ))
+
+ypos_log <- totals_sumstats %>%
+  group_by(category) %>%
+  summarise(ymax = max(mean_log + sd_log, na.rm = TRUE), .groups = "drop")
+
+stats_log_sig <- stats_log %>%
+  left_join(ypos_log, by = "category") %>%
+  mutate(y.position = ymax * 1.08)
+
+cat("\n-- limma results (brackets = BH within contrast) --\n")
+print(tibble::as_tibble(stats_log) %>% arrange(category, group1) %>%
+        select(category, group1, group2, logFC, CI.L, CI.R, t, p.raw,
+               p.fdr_within_contrast, p.signif), n = Inf)
+```
+
+*Plot stacked class contributions per category with batch points and brackets.*
+
+```{r section1-plot, fig.width=15, fig.height=12}
+base_palette <- c(
+  "Fatty esters"                = "#5F4690",
+  "Diradylglycerols"            = "#365B93",
+  "Monoradylglycerols"          = "#227699",
+  "Triradylglycerols"           = "#339BA2",
+  "Glycerophosphocholines"      = "#259781",
+  "Glycerophosphoethanolamines" = "#148753",
+  "Glycerophosphoglycerols"     = "#51A14C",
+  "Glycerophosphoinositols"     = "#2CB11B",
+  "Glycerophosphoserines"       = "#94AE36",
+  "Acidic glycosphingolipids"   = "#E79406",
+  "Ceramides"                   = "#DE770B",
+  "Neutral glycosphingolipids"  = "#D15C2E",
+  "Phosphosphingolipids"        = "#B9464D",
+  "Sphingoid bases"             = "#97356B",
+  "Quinones and hydroquinones"  = "#666666",
+  "Sterols"                     = "#B25D91"
+)
+
+classes_present <- sort(unique(sumstats_class$main.class))
+pal_use <- base_palette[names(base_palette) %in% classes_present]
+
+sumstats_class <- sumstats_class %>%
+  mutate(
+    main.class    = factor(main.class,    levels = names(pal_use)),
+    Condition_split = factor(Condition_split, levels = cond_levels_4lines)
+  )
+totals_sumstats <- totals_sumstats %>%
+  mutate(Condition_split = factor(Condition_split, levels = cond_levels_4lines))
+sample_totals <- sample_totals %>%
+  mutate(Condition_split = factor(Condition_split, levels = cond_levels_4lines))
+
+category_list <- unique(sumstats_class$category)
+
+cond_axis_labels <- c(
+  "HT YOUNG" = "HT Y", "HT AGED" = "HT A",
+  "T4 GC YOUNG" = "PD1 GC Y", "T4 GC AGED" = "PD1 GC A",
+  "T4 MUT YOUNG" = "PD1 Y", "T4 MUT AGED" = "PD1 A",
+  "PD YOUNG" = "PD2 Y", "PD AGED" = "PD2 A"
+)
+plots_sec1    <- vector("list", length(category_list))
+
+for (i in seq_along(category_list)) {
+  cat_i    <- category_list[i]
+  dat_stack <- sumstats_class  %>% filter(category == cat_i)
+  tot_i     <- totals_sumstats %>% filter(category == cat_i)
+  pts_i     <- sample_totals   %>% filter(category == cat_i)
+  stat_i    <- stats_log_sig   %>% filter(category == cat_i)
+
+  p <- ggplot(
+    dat_stack,
+    aes(x = Condition_split, y = log_contribution, fill = main.class)
+  ) +
+
+    geom_bar(stat = "identity", width = 0.7, color = NA, show.legend = TRUE) +
+
+    geom_errorbar(
+      data = tot_i,
+      aes(
+        x    = Condition_split,
+        ymin = pmax(mean_log - sd_log, 0),
+        ymax = mean_log + sd_log
+      ),
+      inherit.aes = FALSE,
+      width = 0.15, linewidth = 0.5, color = "grey20"
+    ) +
+
+    geom_jitter(
+      data        = pts_i,
+      aes(x = Condition_split, y = total_log),
+      inherit.aes = FALSE,
+      width = 0.08, size = 1.4, shape = 21,
+      fill = "white", color = "grey20", stroke = 0.5, alpha = 0.9
+    ) +
+
+    scale_fill_manual(
+      values       = pal_use,
+      breaks       = names(pal_use),
+      drop         = FALSE,
+      na.translate = FALSE
+    ) +
+    guides(fill = guide_legend(
+      nrow = 4, byrow = TRUE,
+      override.aes = list(alpha = 1, colour = NA)
+    )) +
+
+    labs(
+      title = cat_i,
+      x     = NULL,
+      y     = expression(log[2]~"(summed intensity + 1)")
+    ) +
+
+    scale_y_continuous(expand = expansion(mult = c(0.02, 0.15))) +
+    scale_x_discrete(labels = cond_axis_labels) +
+
+    theme_minimal(base_size = 10) +
+    theme(
+      legend.position    = "top",
+      legend.title       = element_blank(),
+      legend.text        = element_text(size = 8),
+      legend.key.size    = unit(0.4, "cm"),
+      legend.spacing.x   = unit(0.12, "cm"),
+      panel.grid.major.x = element_blank(),
+      plot.title         = element_text(size = 10, face = "bold"),
+      axis.text.x        = element_text(angle = 45, hjust = 1)
+    )
+
+  if (nrow(stat_i) > 0) {
+    p <- p + ggpubr::stat_pvalue_manual(
+      stat_i,
+      label        = "p.signif",
+      xmin         = "group1",
+      xmax         = "group2",
+      y.position   = "y.position",
+      tip.length   = 0.01,
+      bracket.size = 0.4,
+      size         = 3
+    )
+  }
+
+  plots_sec1[[i]] <- p
+}
+
+combined_sec1 <- wrap_plots(plots_sec1, ncol = 3) +
+  plot_layout(guides = "collect") &
+  theme(
+    legend.position = "top",
+    legend.key.size = unit(0.4, "cm")
+  )
+
+combined_sec1
+
+pdf("processed_data/figures/ExtFig4_a.pdf", width = 15, height = 12)
+combined_sec1
+dev.off()
+```
+
+
+## PART 2 — WGCNA co-expression (ExtFig4 b, c)
+*Build the WGCNA expression matrix (df_wgcna) and sample traits from raw_long.*
+
+```{r wgcna-matrix}
+library(WGCNA)
+
+options(stringsAsFactors = FALSE)
+enableWGCNAThreads()
+
+df_wide <- raw_long %>%
+  mutate(
+    Intensity = as.numeric(Intensity),
+    new_name  = str_remove(new_name, "\\.\\d+$")
+  ) %>%
+  group_by(Sample_ID, new_name) %>%
+  summarise(total_raw = sum(Intensity, na.rm = TRUE), .groups = "drop") %>%
+  mutate(expr_log = log2(total_raw + 1)) %>%
+  pivot_wider(id_cols = Sample_ID, names_from = new_name,
+              values_from = expr_log, values_fill = 0)
+
+df_wgcna <- as.data.frame(df_wide, check.names = FALSE)
+rownames(df_wgcna) <- df_wgcna$Sample_ID
+df_wgcna$Sample_ID <- NULL
+
+sample_ids <- rownames(df_wgcna)
+
+sampleTraits <- data.frame(
+  Sample_ID = sample_ids,
+  row.names = sample_ids
+) %>%
+  mutate(
+    Line = case_when(
+      str_detect(Sample_ID, "A13")   ~ "HT",
+      str_detect(Sample_ID, "338")   ~ "PD",
+      str_detect(Sample_ID, "T4GC")  ~ "T4GC",
+      str_detect(Sample_ID, "T4MUT") ~ "T4MUT"
+    ),
+    Treatment = if_else(str_detect(Sample_ID, "_Y_"), "YOUNG", "AGED"),
+    Aging     = if_else(Treatment == "AGED", 1L, 0L),
+    HT        = if_else(Line == "HT",    1L, 0L),
+    PD        = if_else(Line == "PD",    1L, 0L),
+    T4GC      = if_else(Line == "T4GC",  1L, 0L),
+    T4MUT     = if_else(Line == "T4MUT", 1L, 0L)
+  ) %>%
+  select(-Sample_ID)
+
+stopifnot(identical(rownames(df_wgcna), rownames(sampleTraits)))
+cat("Matrix:", nrow(df_wgcna), "samples ×", ncol(df_wgcna), "lipids\n")
+```
+
+*Soft-threshold power selection for the network.*
+
+```{r wgcna-power, fig.width=8, fig.height=4}
+powers <- c(1:10, 12, 14, 16, 18, 20)
+
+sft <- pickSoftThreshold(
+  df_wgcna,
+  powerVector      = powers,
+  networkType      = "signed",
+  verbose          = 0,
+  corFnc           = "bicor"
+)
+
+softPower <- 6
+
+cat("Auto-estimated power:", sft$powerEstimate,
+    " | Using power:", softPower, "\n")
+
+par(mfrow = c(1, 2))
+plot(sft$fitIndices[, 1],
+     -sign(sft$fitIndices[, 3]) * sft$fitIndices[, 2],
+     xlab = "Soft threshold (power)", ylab = "Scale-free topology R²",
+     main = "Scale-free fit", type = "b", pch = 19, cex = 0.7)
+abline(h = 0.80, col = "red",    lty = 2)
+abline(v = softPower, col = "blue", lty = 3)
+plot(sft$fitIndices[, 1], sft$fitIndices[, 5],
+     xlab = "Soft threshold (power)", ylab = "Mean connectivity",
+     main = "Mean connectivity", type = "b", pch = 19, cex = 0.7)
+abline(v = softPower, col = "blue", lty = 3)
+par(mfrow = c(1, 1))
+```
+
+*Build the signed co-expression network and modules (blockwiseModules).*
+
+```{r wgcna-network}
+net <- blockwiseModules(
+  df_wgcna,
+  power              = softPower,
+  networkType        = "signed",
+  TOMType            = "signed",
+  minModuleSize      = 10,
+  deepSplit          = 4,
+  reassignThreshold  = 0,
+  mergeCutHeight     = 0.25,
+  numericLabels      = TRUE,
+  pamRespectsDendro  = FALSE,
+  saveTOMs           = FALSE,
+  corType            = "bicor",
+  verbose            = 0
+)
+
+moduleLabels <- net$colors
+names(moduleLabels) <- colnames(df_wgcna)
+
+moduleColors <- labels2colors(moduleLabels)
+names(moduleColors) <- names(moduleLabels)
+
+cat("Modules found:\n"); print(table(moduleColors))
+
+plotDendroAndColors(
+  net$dendrograms[[1]],
+  moduleColors[net$blockGenes[[1]]],
+  "Module colors",
+  dendroLabels = FALSE,
+  hang = 0.03
+)
+```
+
+*Module-trait linear model: per module lm(ME ~ Line * Aging), sum-to-zero Line contrasts. Exported as a CSV table; this is no longer a figure panel (the numbers back Fig. 4c).*
+
+```{r}
+MEs <- orderMEs(net$MEs)
+
+stopifnot(identical(rownames(MEs), rownames(sampleTraits)))
+
+module_names <- colnames(MEs)
+module_names <- setdiff(module_names, "ME0")
+
+results_list <- map(module_names, function(me_name) {
+
+  fit <- lm(MEs[[me_name]] ~ sampleTraits$Line * sampleTraits$Aging,
+            contrasts = list("sampleTraits$Line" = "contr.sum"))
+
+  tidy_coef <- broom::tidy(fit)
+  tidy_anova <- broom::tidy(anova(fit))
+
+  aging_row <- tidy_coef %>%
+    filter(term == "sampleTraits$Aging")
+
+  line_row <- tidy_anova %>%
+    filter(term == "sampleTraits$Line")
+
+  interaction_row <- tidy_anova %>%
+    filter(term == "sampleTraits$Line:sampleTraits$Aging")
+
+  tibble(
+    Module = me_name,
+
+    Aging_beta = aging_row$estimate,
+    Aging_p = aging_row$p.value,
+
+    Line_F = line_row$statistic,
+    Line_p = line_row$p.value,
+
+    Interaction_F = interaction_row$statistic,
+    Interaction_p = interaction_row$p.value,
+
+    R_squared = summary(fit)$r.squared
+  )
+})
+
+results_df <- bind_rows(results_list)
+```
+
+*Add BH-adjusted p-values and save the module linear-model table.*
+
+```{r module-lm-table}
+results_df <- results_df %>%
+  mutate(
+    Aging_p_adj       = p.adjust(Aging_p, method = "BH"),
+    Interaction_p_adj = p.adjust(Interaction_p, method = "BH")
+  )
+
+module_lm_table <- results_df %>%
+  transmute(
+    Module,
+    Aging_beta        = round(Aging_beta, 4),
+    Aging_p           = signif(Aging_p, 4),
+    Aging_FDR         = signif(Aging_p_adj, 4),
+    Line_F            = round(Line_F, 4),
+    Line_p            = signif(Line_p, 4),
+    Interaction_F     = round(Interaction_F, 4),
+    Interaction_p     = signif(Interaction_p, 4),
+    Interaction_FDR   = signif(Interaction_p_adj, 4),
+    R_squared         = round(R_squared, 4)
+  ) %>%
+  arrange(Aging_FDR)
+
+write.csv(module_lm_table, "processed_data/results/module_LM.csv", row.names = FALSE)
+cat("Module linear-model table saved to processed_data/results/module_LM.csv\n")
+module_lm_table
+```
+
+*ExtFig4 b — WGCNA module stability: bootstrap resampling of the 24 samples.*
+
+Small n is acknowledged: with 24 samples the modules are exploratory. Resample the 24 samples WITH REPLACEMENT (B bootstraps), rebuild modules each time with the SAME parameters as the main run, and record how often each pair of lipids co-clusters. Per-module mean co-membership (0-1) = stability. Refits blockwiseModules B times — takes a few minutes.
+
+```{r extfig4b-wgcna-bootstrap-stability, fig.width=120/25.4, fig.height=90/25.4}
+set.seed(1)
+B      <- 100
+lipids <- colnames(df_wgcna); p <- length(lipids); n <- nrow(df_wgcna)
+ref_modules <- moduleColors
+comem_sum   <- matrix(0, p, p, dimnames = list(lipids, lipids))
+comem_count <- matrix(0, p, p, dimnames = list(lipids, lipids))
+for (b in seq_len(B)) {
+  idx  <- sample.int(n, n, replace = TRUE)
+  boot <- df_wgcna[idx, , drop = FALSE]
+  keep <- apply(boot, 2, function(x) stats::sd(x, na.rm = TRUE) > 0)
+  bk   <- boot[, keep, drop = FALSE]
+  net_b <- tryCatch(
+    blockwiseModules(bk, power = softPower, networkType = "signed",
+                     TOMType = "signed", minModuleSize = 10, deepSplit = 4,
+                     reassignThreshold = 0, mergeCutHeight = 0.25,
+                     numericLabels = TRUE, pamRespectsDendro = FALSE,
+                     corType = "bicor", maxBlockSize = ncol(bk), verbose = 0),
+    error = function(e) NULL)
+  if (is.null(net_b)) next
+  mc <- labels2colors(net_b$colors); names(mc) <- colnames(bk); lk <- names(mc)
+  same <- outer(mc, mc, FUN = "==")
+  comem_sum[lk, lk]   <- comem_sum[lk, lk]   + same
+  comem_count[lk, lk] <- comem_count[lk, lk] + 1
+}
+comem_freq <- comem_sum / pmax(comem_count, 1)
+mods <- setdiff(sort(unique(ref_modules)), "grey")
+module_stability <- sapply(mods, function(m) {
+  mem <- names(ref_modules)[ref_modules == m]
+  if (length(mem) < 2) return(NA_real_)
+  sub <- comem_freq[mem, mem]; mean(sub[upper.tri(sub)], na.rm = TRUE)
+})
+stability_tbl <- tibble::tibble(
+  module            = mods,
+  n_lipids          = as.integer(table(ref_modules)[mods]),
+  mean_comembership = round(as.numeric(module_stability), 3))
+write.csv(stability_tbl, "processed_data/results/wgcna_bootstrap_stability.csv",
+          row.names = FALSE)
+print(stability_tbl)
+
+p_stab <- ggplot(stability_tbl,
+                 aes(x = reorder(module, mean_comembership),
+                     y = mean_comembership, fill = module)) +
+  geom_col(width = 0.7, colour = "grey20") +
+  scale_fill_manual(values = setNames(mods, mods), guide = "none") +
+  geom_hline(yintercept = 0.8, linetype = "dashed", colour = "grey40") +
+  coord_flip(ylim = c(0, 1)) +
+  labs(x = NULL, y = "Mean within-module co-membership (100 bootstraps)",
+       title = "WGCNA module stability (sample resampling, n = 24)") +
+  theme_classic(base_size = 9)
+
+ggsave("processed_data/figures/ExtFig4_b.pdf", p_stab,
+       width = 120/25.4, height = 90/25.4, device = cairo_pdf)
+p_stab
+```
+
+
+*ExtFig4 c — module expression: log2 mean abundance of the lipids of each module per sample; one dot per sample (shape = batch), open circle = mean, bar = SD. Brackets: per-line AGED vs YOUNG limma, BH-adjusted across modules within each contrast; top bracket: aging effect (averaged over lines) and Line×Age from lm(mean log2 abundance ~ Line × Aging) on the plotted values, BH across the five modules. The grey module (unassigned lipids) is not shown or tested. Same panel style as the other figures.*
+
+```{r extfig4c-helpers}
+condition_colors_sv <- c(
+  "HT YOUNG"     = "#b9d987", "HT AGED"     = "#1B7837",
+  "T4 GC YOUNG"  = "lightpink", "T4 GC AGED" = "orchid4",
+  "T4 MUT YOUNG" = "#74acd0", "T4 MUT AGED" = "#2166AC",
+  "PD YOUNG"     = "#74acd0", "PD AGED"     = "#2166AC"
+)
+
+target_comparisons_sv <- list(
+  c("HT YOUNG", "HT AGED"),
+  c("T4 GC YOUNG", "T4 GC AGED"),
+  c("T4 MUT YOUNG", "T4 MUT AGED"),
+  c("PD YOUNG", "PD AGED")
+)
+
+SV_PANEL_H_CM     <- 4.3
+SV_WIDTH_PER_LINE <- 0.85
+SV_WIDTH_EXTRA_CM <- 0.7
+SV_FONT           <- "Arial"
+SV_LINE_LABELS    <- c("HT" = "HT", "T4 GC" = "PD1 GC", "T4 MUT" = "PD1", "PD" = "PD2")
+SV_BATCH_SHAPES   <- c(24, 22, 23, 25)
+
+sv_pt <- function(x) x / 2.13
+
+sv_p_label <- function(p, alpha = 0.05) {
+  ifelse(is.na(p), "", ifelse(p >= alpha, "ns",
+         ifelse(p < 0.001, "P<0.001", sprintf("P=%.2g", p))))
+}
+
+sv_theme <- function(base = 6, bottom = 21) {
+  theme_classic(base_size = base, base_family = SV_FONT) %+replace%
+    theme(axis.line         = element_line(linewidth = sv_pt(0.5), colour = "black"),
+          axis.ticks.y      = element_line(linewidth = sv_pt(0.5), colour = "black"),
+          axis.ticks.x      = element_blank(), axis.text.x = element_blank(),
+          axis.ticks.length = unit(0.8, "mm"),
+          axis.text.y       = element_text(size = base - 0.5, colour = "black"),
+          axis.title.y      = element_text(size = base, angle = 90, margin = margin(r = 1.5)),
+          axis.title.x      = element_blank(), legend.position = "none",
+          plot.title        = element_text(size = base, face = "bold", hjust = 0, margin = margin(b = 2)),
+          plot.margin       = margin(2, 2, bottom, 2))
+}
+
+sv_aging_label <- function(gp) {
+  lab <- paste("Aging", sv_p_label(gp$p))
+  if (!is.null(gp$p_int) && !is.na(gp$p_int))
+    lab <- paste0(lab, "\nLine\u00d7Age ", sv_p_label(gp$p_int))
+  lab
+}
+
+#' @param df         one row per field / area / section
+#' @param param      response column
+#' @param cond_col   "LINE AGE" column (e.g. "T4 GC YOUNG"), as for nested_compare()
+#' @param batch_col  batch / derivation / passage column (shape of the dots)
+#' @param well_col   well / slide column (needed for rep_level = "well" and for the
+#'                   field -> well -> batch averaging); NULL = average fields directly
+#' @param rep_level  what the small dots are: "batch" (one per culture), "well" (ASC wells)
+#'                   or "field" (every field / section, e.g. hMO sections)
+#' @param stats      result of nested_compare() for the same data
+#' @param layout     "by_line" or "by_age"
+#' @param global_p   list(p, type) from sv_global_p(): "by_age" -> the single bracket;
+#'                   "by_line" -> an extra wide bracket over all lines ("Aging P=...")
+#' @param rep_size   size of the replicate dots (default 0.8; 0.55 with batch_means)
+#' @param lines      line order as in cond_col (default: order of first appearance in colors)
+#' @param center     how fields are averaged into wells/batches and batches into the
+#'                   summary: "mean" (open circle = mean, bar = SD), "geomean" (geometric
+#'                   mean of the values > 0, bar = x/÷ geometric SD; the quantity the log
+#'                   model estimates, robust to single extreme ratios) or "median"
+#'                   (bar = min-max of the batch values)
+#' @param summary_level "dots": open circle = mean of the plotted dots, bar = SD across them;
+#'                   "batch": mean and SD across the batch (culture) means, i.e. the level
+#'                   the nested model tests against
+#' @param batch_means TRUE: also draw each batch (culture) mean as a larger symbol,
+#'                   with the plotted well dots smaller and lighter
+#' @param log_y      TRUE: log10 y axis. Violins of the positive values; zero fields and
+#'                   zero means drawn on a separate "0" row under a break mark; open circle
+#'                   = geometric mean (mean of log10), bar = x/÷ geometric SD
+#' @param y_cap      linear axis only: NULL (full range), "auto" or a number. Fields above
+#'                   the cap are drawn on a separate top row ("> cap") under a break mark;
+#'                   the violins show the fields up to the cap. "auto" = the smallest round
+#'                   value above every replicate dot, every mean + SD and the 98th
+#'                   percentile of the fields, so no dot, mean or bar is ever cut
+#' @param y_crop     "none" (full range) or "whisker": as in the published panels, the y axis
+#'                   stops just above the highest upper whisker (Tukey, of the fields per
+#'                   condition) or the highest mean; violins, dots and bars above it are cropped
+#' @param y_from_zero with y_crop: axis starts at 0 (TRUE) or just below the lowest field (FALSE)
+#' @param zeros      "keep" (violin and dots show every field) or "drop" (fields with
+#'                   value 0 removed, as in the log model of nested_compare())
+SV_BREAK_AT <- 2.5
+
+sv_panel <- function(df, param, cond_col, batch_col, well_col = NULL,
+                     rep_level = c("batch", "well", "field"), stats = NULL,
+                     layout = c("by_line", "by_age"), global_p = NULL,
+                     colors, ylab = NULL, title = NULL, lines = NULL,
+                     line_labels = SV_LINE_LABELS, ylim = NULL, zeros = c("keep", "drop"),
+                     summary_level = c("dots", "batch"), batch_means = FALSE,
+                     log_y = FALSE, y_cap = NULL, center = c("geomean", "mean", "median"),
+                     rep_size = NULL, y_crop = c("auto", "none", "whisker"), y_from_zero = TRUE,
+                     violin = TRUE) {
+  y_crop <- match.arg(y_crop)
+  center <- match.arg(center)
+  agg <- switch(center, mean = function(v) mean(v), median = function(v) stats::median(v),
+                geomean = function(v) if (any(v > 0)) exp(mean(log(v[v > 0]))) else 0)
+  smry <- function(v) {
+    if (center == "geomean") { v <- v[v > 0]; m <- exp(mean(log(v))); g <- exp(stats::sd(log(v)))
+      return(c(m = m, ymin = m / g, ymax = m * g)) }
+    if (center == "median") return(c(m = stats::median(v), ymin = min(v), ymax = max(v)))
+    c(m = mean(v), ymin = mean(v) - stats::sd(v), ymax = mean(v) + stats::sd(v))
+  }
+  summary_level <- match.arg(summary_level)
+  zeros <- match.arg(zeros)
+  if (log_y) zeros <- "drop"
+  rep_level <- match.arg(rep_level); layout <- match.arg(layout)
+  if (rep_level == "well" && is.null(well_col)) stop("rep_level = 'well' needs well_col")
+
+  cond <- as.character(df[[cond_col]])
+  f <- data.frame(Condition = cond,
+                  Line  = sub(" (YOUNG|AGED)$", "", cond),
+                  Age   = sub("^.* (YOUNG|AGED)$", "\\1", cond),
+                  Batch = as.character(df[[batch_col]]),
+                  Well  = if (is.null(well_col)) "w" else as.character(df[[well_col]]),
+                  value = df[[param]], stringsAsFactors = FALSE) %>%
+    filter(is.finite(value), Age %in% c("YOUNG", "AGED"))
+  if (zeros == "drop") f <- filter(f, value > 0)
+
+  if (is.null(lines)) lines <- unique(sub(" (YOUNG|AGED)$", "", names(colors)))
+  lines <- lines[lines %in% f$Line]; ng <- length(lines)
+  lab <- ifelse(lines %in% names(line_labels), line_labels[lines], lines)
+  xpos <- if (layout == "by_line")
+    function(L, A) (match(L, lines) - 1) * 2 + ifelse(A == "YOUNG", 1, 2) else
+    function(L, A) (ifelse(A == "YOUNG", 1, 2) - 1) * ng + match(L, lines)
+  f$x <- xpos(f$Line, f$Age)
+
+  wells <- f %>% group_by(Condition, Line, Age, Batch, Well, x) %>%
+    summarise(value = mean(value), .groups = "drop")
+  reps <- switch(rep_level, field = f, well = wells,
+    batch = wells %>% group_by(Condition, Line, Age, Batch, x) %>% summarise(value = mean(value), .groups = "drop"))
+  reps <- reps %>% arrange(x, Batch, value) %>% group_by(x) %>%
+    mutate(xj = x + if (n() == 1) 0 else seq(-0.2, 0.2, length.out = n())) %>% ungroup()
+  bmeans <- (if (rep_level == "field") f %>% group_by(Condition, Line, Age, Batch, x) %>%
+               summarise(value = if (any(value > 0)) exp(mean(log(value[value > 0]))) else 0, .groups = "drop")
+             else wells %>% group_by(Condition, Line, Age, Batch, x) %>%
+               summarise(value = mean(value), .groups = "drop")) %>%
+    left_join(reps %>% group_by(x, Batch) %>% summarise(xb = mean(xj), .groups = "drop"), by = c("x", "Batch"))
+  summ <- (if (summary_level == "batch") bmeans else reps) %>% group_by(Condition, x) %>%
+    summarise(m = smry(value)["m"], ymin = smry(value)["ymin"], ymax = smry(value)["ymax"],
+              .groups = "drop") %>% mutate(xs = x)
+
+  lo <- if (is.null(ylim)) 0 else ylim[1]
+  top <- if (is.null(ylim)) max(f$value, summ$ymax, na.rm = TRUE) else ylim[2]
+  f_zero <- f[0, ]; ybr <- waiver(); ylb <- waiver(); zf <- NA
+
+  if (log_y) {
+    pos <- c(f$value, reps$value, bmeans$value); has0 <- any(pos == 0); pos <- pos[pos > 0]
+    zf  <- log10(min(pos)) - 0.35
+    tr  <- function(v) ifelse(v > 0, log10(v), zf)
+    src <- if (summary_level == "batch") bmeans else reps
+    summ <- src %>% filter(value > 0) %>% group_by(Condition, x) %>%
+      summarise(m = mean(log10(value)), s = sd(log10(value)), .groups = "drop") %>%
+      mutate(xs = x, ymin = m - s, ymax = m + s)
+    f_zero <- f %>% filter(value == 0) %>% mutate(value = zf)
+    f <- f %>% filter(value > 0) %>% mutate(value = log10(value))
+    reps$value <- tr(reps$value); bmeans$value <- tr(bmeans$value)
+    top <- max(f$value, reps$value, summ$ymax, na.rm = TRUE)
+    lo  <- if (has0) zf - 0.12 else log10(min(pos)) - 0.04 * (top - log10(min(pos)))
+    tick_lo <- if (has0) zf + 0.25 else lo
+    pick_ticks <- function(m) { v <- log10(as.vector(outer(m, 10^(-8:8)))); sort(v[v > tick_lo & v <= top]) }
+    cand <- pick_ticks(c(1, 2, 5))
+    if (length(cand) > 6) cand <- cand[abs(cand - round(cand)) < 1e-9]
+    if (length(cand) < 2) {
+      cand <- pick_ticks(1:9)
+      if (length(cand) > 5) cand <- cand[unique(round(seq(1, length(cand), length.out = 5)))]
+    }
+    lab10 <- vapply(10^cand, function(v) format(signif(v, 1), scientific = FALSE,
+                                                drop0trailing = TRUE, trim = TRUE), "")
+    ybr <- if (has0) c(zf, cand) else cand
+    ylb <- if (has0) c("0", lab10) else lab10
+  }
+  brk_y <- if (log_y && has0) zf + 0.14 else NA
+
+  if (!log_y && !is.null(y_cap)) {
+    need <- max(if (rep_level != "field") reps$value, bmeans$value,
+                summ$ymax,
+                stats::quantile(f$value, 0.98), na.rm = TRUE)
+    cap <- if (identical(y_cap, "auto")) {
+      st <- 10^floor(log10(need)) / 2; ceiling(need / st) * st
+    } else as.numeric(y_cap)
+    if (cap < max(f$value)) {
+      span <- cap - lo; yr <- cap + 0.16 * span
+      hi <- f %>% filter(value > cap) %>% mutate(value = yr)
+      if (rep_level != "field") f_zero <- bind_rows(f_zero, hi)
+      f <- f %>% filter(value <= cap)
+      reps$value <- pmin(reps$value, yr); bmeans$value <- pmin(bmeans$value, yr)
+      top <- yr; brk_y <- cap + 0.08 * span
+      ybr <- c(pretty(c(lo, cap), n = 4), yr); ybr <- ybr[ybr <= cap | ybr == yr]
+      ylb <- c(format(ybr[-length(ybr)], drop0trailing = TRUE, trim = TRUE),
+               paste0(">", format(cap, drop0trailing = TRUE)))
+      message(nrow(hi), " field(s) above ", cap, " drawn on the top row")
+    }
+  }
+  n_cropped <- 0
+  if (!log_y && is.null(y_cap) && y_crop == "whisker") {
+    wh  <- f %>% group_by(x) %>% summarise(w = grDevices::boxplot.stats(value)$stats[5], .groups = "drop")
+    top <- max(wh$w, summ$m, na.rm = TRUE)
+    lo  <- if (y_from_zero) 0 else { m <- min(f$value); m - 0.08 * (top - m) }
+    n_cropped <- sum(f$value > top)
+    reps <- reps[reps$value <= top & reps$value >= lo, ]
+    bmeans <- bmeans[bmeans$value <= top, ]
+  }
+  if (!log_y && is.null(y_cap) && is.null(ylim) && y_crop == "auto") {
+    wh   <- f %>% group_by(x) %>%
+              summarise(w = grDevices::boxplot.stats(value)$stats[5], .groups = "drop")
+    unit <- c(if (batch_means) bmeans$value else reps$value, summ$ymax, summ$m)
+    cap  <- max(wh$w, unit, na.rm = TRUE)
+    lo   <- if (y_from_zero) 0 else { m <- min(f$value, na.rm = TRUE); m - 0.08 * (cap - m) }
+    mx   <- max(f$value, na.rm = TRUE)
+    if (!is.finite(mx) || !is.finite(cap) || cap <= 0 || mx <= SV_BREAK_AT * cap) {
+      top <- mx
+      message(sprintf("  axis complete to %.3g (squeeze %.1fx, no break)", top, mx / cap))
+    } else {
+      span <- cap - lo; yr <- cap + 0.16 * span
+      hi <- f %>% dplyr::filter(value > cap) %>% dplyr::mutate(value = yr)
+      if (rep_level != "field") f_zero <- dplyr::bind_rows(f_zero, hi)
+      f <- f %>% dplyr::filter(value <= cap)
+      reps$value <- pmin(reps$value, yr); bmeans$value <- pmin(bmeans$value, yr)
+      top <- yr; brk_y <- cap + 0.08 * span
+      ybr <- c(pretty(c(lo, cap), n = 4), yr); ybr <- ybr[ybr <= cap | ybr == yr]
+      ylb <- c(format(ybr[-length(ybr)], drop0trailing = TRUE, trim = TRUE),
+               paste0(">", format(signif(cap, 3), drop0trailing = TRUE)))
+      message(sprintf("  %d value(s) above %.3g on the top row (squeeze %.1fx, break drawn)",
+                      nrow(hi), cap, mx / cap))
+    }
+  }
+  rng <- top - lo; y_br <- top + 0.06 * rng
+
+  vd <- ggplot2::layer_data(ggplot(f, aes(x, value, group = x)) +
+          geom_violin(width = 0.85, scale = "width", trim = TRUE))
+  vd <- vd[vd$y >= lo & vd$y <= top, ]
+  vpoly <- do.call(rbind, lapply(split(vd, vd$group), function(g) {
+    g <- g[order(g$y), ]
+    data.frame(x = c(g$x - g$violinwidth * (g$x - g$xmin), rev(g$x + g$violinwidth * (g$xmax - g$x))),
+               y = c(g$y, rev(g$y)), x0 = g$x[1])
+  }))
+  vpoly$Condition <- f$Condition[match(vpoly$x0, f$x)]
+  if (n_cropped) message(n_cropped, " field(s) above ", signif(top, 3), " cropped from the plot (as in the published panels)")
+
+  if (layout == "by_line") {
+    inner <- data.frame(x = seq_len(2 * ng), lab = rep(c("Y", "A"), ng))
+    outer <- data.frame(x = seq(1.5, by = 2, length.out = ng), lab = lab, half = 0.75)
+    vl <- seq(2.5, by = 2, length.out = ng - 1)
+    ang <- 0; hj <- 0.5; vj <- 1; isz <- 5; y_seg <- -0.13; y_out <- -0.15; bottom <- 21
+  } else {
+    inner <- data.frame(x = seq_len(2 * ng), lab = rep(lab, 2))
+    outer <- data.frame(x = c((ng + 1) / 2, ng + (ng + 1) / 2), lab = c("Young", "Aged"),
+                        half = ng / 2 - 0.25)
+    vl <- ng + 0.5
+    ang <- 90; hj <- 1; vj <- 0.5; isz <- 4.5; y_seg <- -0.32; y_out <- -0.34; bottom <- 36
+  }
+
+  shp <- setNames(rep(SV_BATCH_SHAPES, length.out = length(unique(reps$Batch))), sort(unique(reps$Batch)))
+
+  p <- ggplot() +
+    annotate("segment", x = vl, xend = vl, y = lo, yend = top + 0.03 * rng,
+             linetype = "dotted", linewidth = sv_pt(0.5), colour = "grey45") +
+    { if (violin) geom_polygon(data = vpoly, aes(x, y, group = x0, fill = Condition), colour = NA, alpha = 0.5) } +
+    geom_point(data = f_zero, aes(x, value, colour = Condition),
+               position = position_jitter(width = 0.2, height = 0, seed = 1),
+               size = 0.35, alpha = 0.7, stroke = 0) +
+    geom_point(data = reps, aes(xj, value, fill = Condition, shape = Batch),
+               size = if (!is.null(rep_size)) rep_size else if (batch_means) 0.55 else 0.8,
+               alpha = if (batch_means) 0.6 else 1,
+               stroke = sv_pt(0.25), colour = if (batch_means) "grey30" else "black") +
+    { if (batch_means) geom_point(data = bmeans, aes(xb, value, fill = Condition, shape = Batch),
+                                  size = 1.3, stroke = sv_pt(0.5), colour = "black") } +
+    geom_errorbar(data = summ, aes(xs, ymin = pmax(ymin, lo), ymax = pmin(ymax, top)),
+                  width = 0.16, linewidth = sv_pt(0.7), colour = "black") +
+    geom_point(data = summ, aes(xs, m), shape = 21, fill = "white", colour = "black",
+               size = 1.385, stroke = sv_pt(0.9)) +
+    geom_text(data = inner, aes(x, lo - 0.04 * rng, label = lab), angle = ang, hjust = hj,
+              vjust = vj, size = isz / .pt, family = SV_FONT) +
+    geom_segment(data = outer, aes(x = x - half, xend = x + half,
+                                   y = lo + y_seg * rng, yend = lo + y_seg * rng), linewidth = sv_pt(0.5)) +
+    geom_text(data = outer, aes(x, lo + y_out * rng, label = lab), vjust = 1, size = 6 / .pt,
+              fontface = "bold", family = SV_FONT) +
+    scale_x_continuous(expand = expansion(add = 0.4)) +
+    scale_y_continuous(breaks = ybr, labels = ylb, expand = expansion(mult = c(0, 0.02))) +
+    scale_fill_manual(values = colors) + scale_colour_manual(values = colors) +
+    scale_shape_manual(values = shp) +
+    { if (!is.na(brk_y)) annotate("text", x = 0.6, y = brk_y, label = "//",
+                                  size = 5 / .pt, family = SV_FONT) } +
+    coord_cartesian(ylim = c(lo, top + (if (layout == "by_line" && !is.null(global_p)) 0.34 else 0.16) * rng +
+                               (if (!is.null(global_p$p_int) && !is.na(global_p$p_int)) 0.08 * rng else 0)),
+                    clip = "off") +
+    labs(y = ylab, title = title) + sv_theme(bottom = bottom)
+
+  br <- NULL
+  if (layout == "by_line" && !is.null(stats) && nrow(stats)) {
+    L <- sub(" (YOUNG|AGED)$", "", stats$group1)
+    br <- data.frame(x1 = xpos(L, "YOUNG"), x2 = xpos(L, "AGED"), label = sv_p_label(stats$p_raw))
+  }
+  if (!is.null(br)) {
+    br <- br[!is.na(br$x1) & br$label != "", ]
+    p <- p + geom_segment(data = br, aes(x = x1, xend = x2, y = y_br, yend = y_br), linewidth = sv_pt(0.5)) +
+      geom_text(data = br, aes(x = (x1 + x2) / 2, y = y_br, label = label), vjust = -0.6,
+                size = 4.5 / .pt, family = SV_FONT)
+  }
+  if (layout == "by_line" && !is.null(global_p) && !is.na(global_p$p)) {
+    y_g <- top + 0.22 * rng; tk <- 0.025 * rng
+    p <- p + annotate("segment", x = c(1, 1, 2 * ng), xend = c(2 * ng, 1, 2 * ng),
+                      y = c(y_g, y_g, y_g), yend = c(y_g, y_g - tk, y_g - tk), linewidth = sv_pt(0.5)) +
+      annotate("text", x = (1 + 2 * ng) / 2, y = y_g, label = sv_aging_label(global_p),
+               vjust = -0.4, lineheight = 0.85, size = 4.5 / .pt, family = SV_FONT)
+  }
+  if (layout == "by_age" && !is.null(global_p) && !is.na(global_p$p)) {
+    x1 <- (ng + 1) / 2; x2 <- ng + (ng + 1) / 2; tk <- 0.025 * rng
+    p <- p + annotate("segment", x = c(x1, x1, x2), xend = c(x2, x1, x2),
+                      y = c(y_br, y_br, y_br), yend = c(y_br, y_br - tk, y_br - tk), linewidth = sv_pt(0.5)) +
+      annotate("text", x = (x1 + x2) / 2, y = y_br, label = sv_aging_label(global_p),
+               vjust = -0.4, lineheight = 0.85, size = 4.5 / .pt, family = SV_FONT)
+  }
+  attr(p, "n_lines") <- ng
+  p
+}
+
+sv_save <- function(p, file, n_lines = attr(p, "n_lines")) {
+  w <- SV_WIDTH_PER_LINE * n_lines + SV_WIDTH_EXTRA_CM
+  ggsave(paste0(file, ".pdf"), p, width = w, height = SV_PANEL_H_CM, units = "cm", device = cairo_pdf)
+  ggsave(paste0(file, ".png"), p, width = w, height = SV_PANEL_H_CM, units = "cm", dpi = 600, bg = "white")
+  invisible(w)
+}
+```
+
+```{r extfig4c-module-expression, fig.width = 89/25.4, fig.height = 80/25.4}
+aging_pairs <- list(c("HT_Y", "HT_O"), c("T4GC_Y", "T4GC_O"), c("T4MUT_Y", "T4MUT_O"), c("PD_Y", "PD_O"))
+limma_pairs <- function(mat, cond, pairs = aging_pairs) {
+  grp    <- factor(make.names(as.character(cond)))
+  design <- model.matrix(~ 0 + grp)
+  colnames(design) <- levels(grp)
+  cn  <- vapply(pairs, function(pr) paste0(make.names(pr[2]), " - ", make.names(pr[1])), character(1))
+  fit <- eBayes(contrasts.fit(lmFit(mat, design), makeContrasts(contrasts = cn, levels = design)))
+  purrr::imap_dfr(pairs, function(pr, i) {
+    topTable(fit, coef = i, number = Inf, sort.by = "none", confint = TRUE) %>%
+      tibble::rownames_to_column("feature") %>%
+      dplyr::transmute(feature, group1 = pr[1], group2 = pr[2], logFC, CI.L, CI.R, t,
+                       p = P.Value, p.fdr_within_contrast = adj.P.Val)
+  })
+}
+
+mod_lipids <- lapply(setNames(module_names, module_names), function(m)
+  names(moduleColors)[moduleColors == labels2colors(as.numeric(sub("ME", "", m)))])
+mod_expr_mat <- t(vapply(mod_lipids, function(l) rowMeans(df_wgcna[, l, drop = FALSE]), numeric(nrow(df_wgcna))))
+colnames(mod_expr_mat) <- rownames(df_wgcna)
+mod_cond <- paste0(sampleTraits[colnames(mod_expr_mat), "Line"], "_",
+                   ifelse(sampleTraits[colnames(mod_expr_mat), "Treatment"] == "YOUNG", "Y", "O"))
+stats_expr_all <- limma_pairs(mod_expr_mat, mod_cond)
+print(tibble::as_tibble(stats_expr_all), n = Inf)
+write.csv(stats_expr_all, "processed_data/results/ExtFig4_c_module_expression_stats.csv", row.names = FALSE)
+
+line_lab <- c(HT = "HT", T4GC = "T4 GC", T4MUT = "T4 MUT", PD = "PD")
+cond_lab <- function(code) {
+  paste(line_lab[sub("_[YO]$", "", code)], ifelse(grepl("_Y$", code), "YOUNG", "AGED"))
+}
+mod_fdr <- purrr::map_dfr(module_names, function(m) {
+  d <- data.frame(y = mod_expr_mat[m, ],
+                  Line  = factor(sampleTraits[colnames(mod_expr_mat), "Line"]),
+                  Aging = sampleTraits[colnames(mod_expr_mat), "Aging"])
+  fit <- lm(y ~ Line * Aging, data = d, contrasts = list(Line = "contr.sum"))
+  tibble::tibble(Module = m,
+                 Aging_beta    = coef(fit)[["Aging"]],
+                 Aging_p       = summary(fit)$coefficients["Aging", "Pr(>|t|)"],
+                 Interaction_p = anova(fit)["Line:Aging", "Pr(>F)"])
+}) %>%
+  dplyr::mutate(Aging_p_adj = p.adjust(Aging_p, "BH"), Interaction_p_adj = p.adjust(Interaction_p, "BH"))
+write.csv(mod_fdr, "processed_data/results/ExtFig4_c_module_expression_global.csv", row.names = FALSE)
+
+extfig4c_panels <- list()
+for (m in module_names) {
+  mc <- labels2colors(as.numeric(sub("ME", "", m)))
+  a  <- data.frame(Sample = colnames(mod_expr_mat), value = mod_expr_mat[m, ],
+                   Condition_split = cond_lab(mod_cond),
+                   Batch = sub("^.*_(B[0-9])$", "\\1", colnames(mod_expr_mat)))
+  st <- stats_expr_all %>% dplyr::filter(feature == m) %>%
+    dplyr::transmute(group1 = cond_lab(group1), group2 = cond_lab(group2),
+                     p_raw = p.fdr_within_contrast)
+  g  <- mod_fdr[mod_fdr$Module == m, ]
+  gp <- list(p = g$Aging_p_adj, p_int = g$Interaction_p_adj)
+  rng <- range(c(a$value, tapply(a$value, a$Condition_split, function(v) mean(v) + c(-1, 1) * sd(v))))
+  pad <- 0.06 * diff(rng)
+  p <- sv_panel(a, "value", cond_col = "Condition_split", batch_col = "Batch", well_col = "Sample",
+                rep_level = "well", summary_level = "dots", center = "mean", violin = FALSE,
+                rep_size = 1.1, stats = st, colors = condition_colors_sv, global_p = gp,
+                ylim = c(rng[1] - pad, rng[2] + pad),
+                ylab = expression(log[2]~"mean abundance"),
+                title = sprintf("%s (%s), %d lipids", m, mc, length(mod_lipids[[m]])))
+  sv_save(p, file.path("processed_data/figures", paste0("ExtFig4_c_", m, "_", mc)))
+  extfig4c_panels[[m]] <- p
+  print(p)
+}
+
+n_col_c <- 3
+n_row_c <- ceiling(length(extfig4c_panels) / n_col_c)
+w_c <- (SV_WIDTH_PER_LINE * 4 + SV_WIDTH_EXTRA_CM) * n_col_c
+h_c <- SV_PANEL_H_CM * n_row_c
+p_c <- patchwork::wrap_plots(extfig4c_panels, ncol = n_col_c)
+ggsave("processed_data/figures/ExtFig4_c.pdf", p_c, width = w_c, height = h_c, units = "cm", device = cairo_pdf)
+ggsave("processed_data/figures/ExtFig4_c.png", p_c, width = w_c, height = h_c, units = "cm", dpi = 600, bg = "white")
+p_c
+```
+
+*Print the R session information for reproducibility.*
+
+```{r}
+sessionInfo()
+```

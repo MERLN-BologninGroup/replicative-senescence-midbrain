@@ -1,0 +1,192 @@
+---
+title: "Figure 5 / Extended Figures S5–S6, input dataset — Area-level immunocytochemistry readouts of young vs aged NESCs, computed exactly as in Figure 1 and Extended Figure S1"
+author: "Cora, Virginia (MERLN)"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+*Every NESC readout entering Figure 5 is the same quantity, from the same raw file, as in the
+corresponding manuscript panel:*
+
+| Fig 5 feature | Manuscript panel | Raw file (read from the manuscript folder) |
+|---|---|---|
+| γH2AX foci per nucleus | Fig 1n | `Figure_1/.../global_per_nucleus_all_markers_3D_h2ax.csv` |
+| 53BP1 foci per nucleus | Fig 1p | `Figure_1/.../global_per_nucleus_all_markers_53bp1.csv` |
+| Ki-67 / CC3 positive cells per nucleus | Fig 1i, 1j | `Figure_1/.../GLOBAL_summary_per_image_3D_ki67_cc3.csv` |
+| SOX2 / FOXA2 positive area / nuclear area | Fig 1d, 1e | `Figure_1/.../all_markers_per_nucleus.csv` (final strict-threshold analysis) |
+| Lamin B1 area / nuclear area | Ext Fig 1d | `ExtendedFigure_S1/.../all_markers_per_nucleus.csv` |
+| TOM20 area / nuclear area | Ext Fig 1f | `ExtendedFigure_S1/.../GLOBAL_ALL_cells_nuclei_all_projections_tom20.csv` |
+| Mitochondrial links / skeleton pixel | Ext Fig 1g | `ExtendedFigure_S1/.../global_mito_metrics_3D_tom20.csv` |
+
+*The raw files are read from the manuscript folders (relative paths below), not from copies in this
+folder, so Figure 5 always follows the manuscript. The older exports still sitting in
+`raw_data/` here are no longer used. Each output keeps one row per imaged area with `Well`; stage 2
+averages areas to wells and wells to the passage, as the Figure 1 plots do.*
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+```
+
+*Load the required packages and set the paths.*
+
+```{r load-packages}
+library(tidyverse)
+
+RAW_FIG1 <- "../../../Figure_1/Panel_D_E_I_J_N_P/raw_data"
+RAW_EXT1 <- "../../../../Extended_Figures/ExtendedFigure_S1/Panel_D_F_G/raw_data"
+stopifnot(dir.exists(RAW_FIG1), dir.exists(RAW_EXT1))
+
+dir.create(file.path("processed_data", "datasets"), recursive = TRUE, showWarnings = FALSE)
+```
+
+*Metadata annotation, identical to the Figure 1 script, plus the labels stage 2 uses.*
+
+```{r helpers}
+annotate_metadata <- function(df) {
+  df %>%
+    mutate(
+      Treatment = case_when(
+        str_detect(Treatment, "Y") ~ "YOUNG",
+        str_detect(Treatment, "O") ~ "AGED"
+      ),
+      Sample_Type_split = case_when(
+        str_detect(Line, "A13")     ~ "HT",
+        str_detect(Line, "338")     ~ "PD",
+        str_detect(Line, "GC")      ~ "T4 GC",
+        str_detect(Line, "T4M|MUT") ~ "T4 MUT"
+      ),
+      Sample_Type = case_when(
+        str_detect(Line, "A13")     ~ "HT",
+        str_detect(Line, "338")     ~ "PD",
+        str_detect(Line, "GC")      ~ "HT",
+        str_detect(Line, "T4M|MUT") ~ "PD"
+      ),
+      Condition       = paste(Sample_Type, Treatment),
+      Condition_split = paste(Sample_Type_split, Treatment),
+      Condition_split_new = case_when(
+        Condition_split == "T4 MUT YOUNG" ~ "PD YOUNG",
+        Condition_split == "T4 MUT AGED"  ~ "PD AGED",
+        Condition_split == "T4 GC YOUNG"  ~ "GC YOUNG",
+        Condition_split == "T4 GC AGED"   ~ "GC AGED",
+        TRUE ~ Condition_split
+      )
+    )
+}
+
+META <- c("Line", "Treatment", "Sample_Type", "Sample_Type_split",
+          "Condition", "Condition_split_new")
+keep_meta <- function() across(all_of(META), dplyr::first)
+
+read_parse <- function(path, id_col, into, sep = ",") {
+  read.csv(path, header = TRUE, sep = sep, dec = ".") %>%
+    tidyr::separate(all_of(id_col), into = into, sep = "_", remove = FALSE) %>%
+    annotate_metadata()
+}
+INTO_3 <- c("Staining_id", "Marker1", "Marker2", "Marker3", "Line", "Treatment", "Batch", "Well", "Area")
+INTO_2 <- c("Staining_id", "Marker1", "Marker2", "Line", "Treatment", "Batch", "Well", "Area")
+```
+
+# γH2AX — foci per nucleus (Fig 1n)
+
+```{r h2ax}
+data <- read_parse(file.path(RAW_FIG1, "global_per_nucleus_all_markers_3D_h2ax.csv"), "image", INTO_3)
+out <- data %>%
+  group_by(Condition_split, Batch, Well, Area) %>%
+  summarise(keep_meta(),
+            Nuclei_count         = n(),
+            H2AX_foci_total      = sum(H2AX_foci_count, na.rm = TRUE),
+            .groups = "drop") %>%
+  mutate(H2AX_foci_per_nucleus = H2AX_foci_total / Nuclei_count)
+write.csv(out, "processed_data/datasets/h2ax_finalfig.csv")
+```
+
+# 53BP1 — foci per nucleus (Fig 1p)
+
+```{r bp1}
+data <- read_parse(file.path(RAW_FIG1, "global_per_nucleus_all_markers_53bp1.csv"), "image", INTO_2)
+out <- data %>%
+  group_by(Condition_split, Batch, Well, Area) %>%
+  summarise(keep_meta(),
+            Nuclei_count           = n(),
+            X53BP1_foci_total      = sum(X53BP1_foci_count, na.rm = TRUE),
+            .groups = "drop") %>%
+  mutate(X53BP1_foci_per_nucleus = X53BP1_foci_total / Nuclei_count)
+write.csv(out, "processed_data/datasets/53bp1_finalfig.csv")
+```
+
+# Ki-67 and CC3 — positive cells per nucleus (Fig 1i, 1j)
+
+```{r ki67-cc3}
+data <- read_parse(file.path(RAW_FIG1, "GLOBAL_summary_per_image_3D_ki67_cc3.csv"), "image_name", INTO_3)
+out <- data %>%
+  mutate(KI67_n_positive_cells_per_nucleus = KI67_n_positive_cells / n_nuclei_3D,
+         CC3_n_positive_cells_per_nucleus  = CC3_n_positive_cells  / n_nuclei_3D) %>%
+  select(Condition_split, Batch, Well, Area, all_of(META),
+         KI67_n_positive_cells_per_nucleus, CC3_n_positive_cells_per_nucleus)
+write.csv(out, "processed_data/datasets/cc3ki67_finalfig.csv")
+```
+
+# SOX2 and FOXA2 — positive area / nuclear area (Fig 1d, 1e)
+
+```{r sox2-foxa2}
+data <- read_parse(file.path(RAW_FIG1, "all_markers_per_nucleus.csv"), "image", INTO_3, sep = ",")
+out <- data %>%
+  group_by(Condition_split, Batch, Well, Area) %>%
+  summarise(keep_meta(),
+            SOX2_positive_area_px_2D_sum  = sum(SOX2_positive_area_px_2D,  na.rm = TRUE),
+            FOXA2_positive_area_px_2D_sum = sum(FOXA2_positive_area_px_2D, na.rm = TRUE),
+            DAPI_nucleus_area_px_2D_sum   = sum(DAPI_nucleus_area_px_2D,   na.rm = TRUE),
+            .groups = "drop") %>%
+  mutate(SOX2_area_per_nuclear_area  = SOX2_positive_area_px_2D_sum  / DAPI_nucleus_area_px_2D_sum,
+         FOXA2_area_per_nuclear_area = FOXA2_positive_area_px_2D_sum / DAPI_nucleus_area_px_2D_sum)
+write.csv(out, "processed_data/datasets/sox2_foxa2_finalfig.csv")
+```
+
+# Lamin B1 area / nuclear area (Ext Fig 1d)
+
+```{r laminb1}
+data <- read_parse(file.path(RAW_EXT1, "all_markers_per_nucleus.csv"), "image", INTO_3, sep = ",")
+out <- data %>%
+  group_by(Condition_split, Batch, Well, Area) %>%
+  summarise(keep_meta(),
+            Nuclei_count                       = n(),
+            LAMINB1_positive_raw_voxels_3D_sum = sum(LAMINB1_positive_raw_voxels_3D, na.rm = TRUE),
+            DAPI_nucleus_area_px_2D_sum        = sum(DAPI_nucleus_area_px_2D,        na.rm = TRUE),
+            .groups = "drop") %>%
+  mutate(LAMINB1_area_per_nuclear_area = LAMINB1_positive_raw_voxels_3D_sum / DAPI_nucleus_area_px_2D_sum)
+write.csv(out, "processed_data/datasets/lamb1_finalfig.csv")
+```
+
+# TOM20 area / nuclear area (Ext Fig 1f)
+
+```{r tom20}
+data <- read_parse(file.path(RAW_EXT1, "GLOBAL_ALL_cells_nuclei_all_projections_tom20.csv"), "image_name", INTO_2)
+out <- data %>%
+  group_by(Condition_split, Batch, Well, Area) %>%
+  summarise(keep_meta(),
+            TOM20_area_px_sum   = sum(TOM20_area_px,   na.rm = TRUE),
+            nucleus_area_px_sum = sum(nucleus_area_px, na.rm = TRUE),
+            .groups = "drop") %>%
+  mutate(TOM20_area_px_per_nucleus = TOM20_area_px_sum / nucleus_area_px_sum)
+write.csv(out, "processed_data/datasets/tom20_finalfig.csv")
+```
+
+# Mitochondrial links per skeleton pixel (Ext Fig 1g)
+
+```{r tom20-skel}
+data <- read_parse(file.path(RAW_EXT1, "global_mito_metrics_3D_tom20.csv"), "ImageID", INTO_2)
+out <- data %>%
+  group_by(Condition_split, Batch, Well, Area) %>%
+  summarise(keep_meta(),
+            LinkCount_3D_sum   = sum(LinkCount_3D,   na.rm = TRUE),
+            MitoSkelPixels_sum = sum(MitoSkelPixels, na.rm = TRUE),
+            .groups = "drop") %>%
+  mutate(Link_per_SkelPixel = LinkCount_3D_sum / MitoSkelPixels_sum)
+write.csv(out, "processed_data/datasets/tom20_skel_finalfig.csv")
+```
+
+*Record the R session.*
+
+```{r session-info}
+sessionInfo()
+```

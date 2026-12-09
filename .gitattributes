@@ -1,2 +1,17 @@
-# Auto detect text files and perform LF normalization
+# Normalise line endings: the repository always stores LF, and LF is what is
+# checked out, so the working tree does not drift when a file is saved on
+# Windows and edited elsewhere.
 * text=auto
+
+*.R    text eol=lf
+*.Rmd  text eol=lf
+*.md   text eol=lf
+*.html text eol=lf
+
+# Binary / generated: never touch
+*.ai     binary
+*.pdf    binary
+*.png    binary
+*.docx   binary
+*.xlsx   binary
+*.mat    binary

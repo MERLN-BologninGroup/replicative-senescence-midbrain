@@ -1,0 +1,904 @@
+---
+title: "Figure 5 / Extended Figures S5–S6, input dataset — ssGSEA pathway, LMNB1 and EXTEND telomerase scores, heatmaps and z-scored feature matrix in young vs aged NESCs"
+author: "Cora, Virginia (MERLN)"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+*Set the global knitr chunk options.*
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+```
+
+
+### Load packages ###
+
+
+https://alexslemonade.github.io/refinebio-examples/04-advanced-topics/network-analysis_rnaseq_01_wgcna.html
+
+*Load the required packages.*
+
+```{r}
+library(tidyverse)
+library(SummarizedExperiment)
+library(GSVA)
+library(edgeR)
+library(pheatmap)
+library(ggplot2)
+```
+
+
+*Set the seed for reproducibility.*
+
+```{r}
+set.seed(12345)
+```
+
+
+*Create the output folder for the exported datasets.*
+
+```{r}
+dir.create("processed_data", showWarnings = FALSE)
+
+folders <- c("datasets")
+
+for (f in folders) {
+  dir.create(file.path("processed_data", f), showWarnings = FALSE)
+}
+```
+
+
+*Compute ssGSEA pathway, LMNB1 and EXTEND scores; draw QC boxplots, heatmaps and PCA.*
+
+```{r}
+
+
+se <- readr::read_rds("raw_data/se_filt.rds")
+
+
+counts <- assay(se, "counts")
+
+
+dge <- DGEList(counts = counts)
+
+dge <- calcNormFactors(dge)
+
+logCPM <- cpm(dge, log = TRUE, prior.count = 1)
+
+
+gene_symbols <- rowData(se)$gene_name
+
+rownames(logCPM) <- gene_symbols
+
+logCPM <- logCPM[!is.na(rownames(logCPM)), ]
+logCPM <- logCPM[!duplicated(rownames(logCPM)), ]
+
+
+library(DESeq2)
+
+dds <- readr::read_rds("raw_data/dds_treatment.rds")
+vsd <- vst(dds, blind = TRUE)
+expr_vst <- assay(vsd)
+
+gene_means <- rowMeans(expr_vst, na.rm = TRUE)
+
+lmnb1_ids <- rownames(dds)[which(rowData(dds)$gene_name == "LMNB1")]
+lmnb1_ids <- base::intersect(lmnb1_ids, rownames(expr_vst))
+stopifnot(length(lmnb1_ids) >= 1)
+lmnb1_id  <- lmnb1_ids[which.max(gene_means[lmnb1_ids])]
+
+lmnb1_expr <- expr_vst[lmnb1_id, ]
+
+lmnb1_df <- tibble(
+  Sample  = colnames(expr_vst),
+  Pathway = "LMNB1_expression",
+  Score   = as.numeric(lmnb1_expr)
+)
+
+
+library(org.Hs.eg.db)
+library(AnnotationDbi)
+
+
+get_go_symbols <- function(go_id) {
+  res <- AnnotationDbi::select(
+    org.Hs.eg.db,
+    keys    = go_id,
+    columns = "SYMBOL",
+    keytype = "GOALL"
+  )
+  sort(unique(na.omit(res$SYMBOL)))
+}
+
+go_terms <- c(
+  "Chromatin organization"                     = "GO:0006325",
+  "Cellular senescence"                        = "GO:0090398",
+  "Cellular response to DNA damage stimulus"   = "GO:0006974",
+  "Mitochondrion organization"                 = "GO:0007005",
+  "Response to oxidative stress"               = "GO:0006979",
+  "Mitophagy"                                  = "GO:0000422",
+  "Macroautophagy"                             = "GO:0016236",
+  "Lipid metabolic process"                    = "GO:0006629"
+)
+
+go_gene_sets <- lapply(go_terms, get_go_symbols)
+
+gene_sets <- c(
+  go_gene_sets,
+  list(
+    "SASP" = c("IL6", "CXCL8", "IL1A", "IL1B", "CXCL1", "CXCL2", "CCL2",
+             "CCL20", "MMP1", "MMP3", "MMP10", "SERPINE1", "IGFBP3",
+             "IGFBP7", "TGFB1", "VEGFA", "CSF2"),
+    "Stem identity" = c("SOX2", "PAX6", "HES5", "ASCL1", "SOX1", "PAX3",
+                        "DACH1", "LMO3", "NR2F1", "PLAGL1", "LIX1",
+                        "HOXA2", "FOXA2", "IRX3", "HES1", "MSI1"),
+    "Ventral midbrain identity" = c("SHH","FOXA1","FOXA2","GLI1",
+                                  "GLI2","PTCH1","NKX2-2","NKX6-1",
+                                  "NKX6-2","OTX2","LMX1A","LMX1B",
+                                  "EN1","EN2","WNT1","FGF8",
+                                  "CORIN","MSX1","NR4A2","PITX3","WNT5A","PBX1")
+  )
+)
+
+sapply(gene_sets, length)
+
+
+gene_sets_filtered <- lapply(gene_sets, function(gs){
+  base::intersect(gs, rownames(logCPM))
+})
+
+gene_sets_filtered <- gene_sets_filtered[lengths(gene_sets_filtered) >= 2]
+
+
+ssgsea_par <- ssgseaParam(
+  expr     = logCPM,
+  geneSets = gene_sets_filtered,
+  minSize  = 2,
+  maxSize  = Inf,
+  normalize = TRUE
+)
+
+gsva_scores <- gsva(ssgsea_par)
+
+
+gsva_df <- as.data.frame(gsva_scores)
+
+gsva_df <- gsva_df |>
+  rownames_to_column("Pathway") |>
+  pivot_longer(
+    cols = -Pathway,
+    names_to = "Sample",
+    values_to = "Score"
+  )
+
+gsva_df <- bind_rows(gsva_df, lmnb1_df)
+
+
+extend_scores <- readr::read_tsv("raw_data/TelomeraseScores.txt")
+
+extend_scores <- extend_scores %>%
+  dplyr::rename(
+    Sample = sample,
+    Telomerase_score = NormEXTENDScores
+  )
+
+
+extend_long <- extend_scores |>
+  mutate(
+    Pathway = "Telomerase_activity",
+    Score = Telomerase_score
+  ) |>
+  dplyr::select(Sample, Pathway, Score)
+
+
+gsva_df <- bind_rows(gsva_df, extend_long)
+
+
+metadata <- as.data.frame(colData(se)) 
+
+gsva_df <- gsva_df |>
+  left_join(metadata, by = "Sample")
+
+
+
+ggplot(gsva_df,
+       aes(x = Condition_split_new,
+           y = Score,
+           fill = Condition_split_new)) +
+  geom_boxplot(outlier.shape = NA) +
+  geom_jitter(width = 0.2, size = 1.5) +
+  facet_wrap(~Pathway, scales = "free_y") +
+  theme_bw() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  labs(title = "Pathway Scores across Conditions")
+
+
+gsva_matrix <- gsva_scores
+
+annotation <- as.data.frame(colData(se)[,c("Condition_split_new","Line","Batch")])
+
+rownames(annotation) <- colnames(gsva_matrix)
+
+pheatmap(
+  gsva_matrix,
+  annotation_col = annotation,
+  scale = "row",
+  clustering_method = "ward.D2",
+  show_colnames = TRUE,
+  main = "Pathway Activity Heatmap"
+)
+
+
+pathway_matrix <- t(gsva_matrix)
+
+pca <- prcomp(pathway_matrix, scale. = TRUE)
+
+pca_df <- as.data.frame(pca$x) |>
+  rownames_to_column("Sample") |>
+  left_join(metadata, by = "Sample")
+
+ggplot(pca_df,
+       aes(x = PC1,
+           y = PC2,
+           color = Condition_split_new,
+           shape = Line)) +
+  geom_point(size = 4) +
+  theme_bw() +
+  labs(title = "PCA of Pathway Scores")
+
+
+summary_scores <- gsva_df |>
+  group_by(Pathway, Condition_split_new) |>
+  summarise(mean_score = mean(Score), .groups = "drop") |>
+  pivot_wider(names_from = Condition_split_new,
+              values_from = mean_score)
+
+summary_scores <- summary_scores |>
+  mutate(
+
+    Aging_HT = `HT AGED` - `HT YOUNG`,
+
+    PD_baseline = `PD YOUNG` - `HT YOUNG`,
+
+    PD_aging_interaction =
+      (`PD AGED` - `PD YOUNG`) -
+      (`HT AGED` - `HT YOUNG`)
+  )
+
+effect_matrix <- summary_scores |>
+  dplyr::select(Pathway, Aging_HT, PD_baseline, PD_aging_interaction) |>
+  column_to_rownames("Pathway") |>
+  as.matrix()
+
+pheatmap(
+  effect_matrix,
+  scale = "row",
+  cluster_rows = TRUE,
+  cluster_cols = FALSE,
+  main = "Aging and PD effects on pathways"
+)
+```
+
+
+*Draw the per-sample pathway-activity heatmap (row z-scores) grouped by condition.*
+
+```{r}
+library(ComplexHeatmap); library(circlize); library(RColorBrewer)
+
+expr_full <- gsva_df %>%
+  dplyr::select(Pathway, Sample, Score) %>%
+  distinct() %>%
+  pivot_wider(names_from = Sample, values_from = Score) %>%
+  column_to_rownames("Pathway") %>%
+  as.matrix()
+
+drop_rows  <- c("LMNB1_expression", "Telomerase_activity")
+expr_full  <- expr_full[!rownames(expr_full) %in% drop_rows, , drop = FALSE]
+
+cond_lookup <- metadata %>%
+  dplyr::select(Sample, Condition_split) %>%
+  distinct()
+
+sample_order <- cond_lookup %>%
+  arrange(Condition_split, Sample) %>%
+  filter(Sample %in% colnames(expr_full)) %>%
+  pull(Sample)
+
+expr_ordered <- expr_full[, sample_order, drop = FALSE]
+expr_z       <- t(scale(t(expr_ordered)))
+
+condition_colors_split <- c(
+  "HT YOUNG"      = "#b9d987",
+  "HT AGED"       = "#1B7837",
+  "T4 GC YOUNG"   = "lightpink",
+  "T4 GC AGED"    = "orchid4",
+  "T4 MUT YOUNG"  = "#aecde8",
+  "T4 MUT AGED"   = "#2166AC",
+  "PD YOUNG"      = "#aecde8",
+  "PD AGED"       = "#2166AC"
+)
+
+cond_vec <- cond_lookup %>%
+  filter(Sample %in% sample_order) %>%
+  arrange(match(Sample, sample_order)) %>%
+  pull(Condition_split) %>%
+  factor(levels = names(condition_colors_split))
+names(cond_vec) <- sample_order
+
+col_annotation <- HeatmapAnnotation(
+  Condition = cond_vec,
+  col = list(Condition = condition_colors_split),
+  annotation_name_side = "left",
+  annotation_name_gp   = gpar(fontsize = 7),
+  annotation_legend_param = list(
+    title     = "Condition",
+    title_gp  = gpar(fontsize = 8),
+    labels_gp = gpar(fontsize = 6)
+  )
+)
+
+my_cat_cols <- c(
+  "Mitochondria Features" = "#f3722c",
+  "Lipid Remodeling"      = "#edae49",
+  "NESC Features"         = "#95caa6",
+  "Senescence Hallmarks"  = "#4c78a8",
+  "Genome Stability"      = "#8da0cb"
+)
+
+pathway_category <- c(
+
+  "Mitochondrion organization"                   = "Mitochondria Features",
+  "Mitophagy"                                    = "Mitochondria Features",
+  "Macroautophagy"                               = "Mitochondria Features",
+  "Response to oxidative stress"                 = "Mitochondria Features",
+
+  "Lipid metabolic process"                      = "Lipid Remodeling",
+
+  "Stem identity"                               = "NESC Features",
+  "Ventral midbrain identity"                   = "NESC Features",
+
+  "Cellular senescence"                         = "Senescence Hallmarks",
+  "SASP"                                        = "Senescence Hallmarks",
+  "Cellular response to DNA damage stimulus"    = "Senescence Hallmarks",
+
+  "Chromatin organization"                      = "Senescence Hallmarks"
+)
+
+row_cat_chr <- unname(pathway_category[rownames(expr_z)])
+row_cat_chr[is.na(row_cat_chr)] <- "Other"
+
+cat_levels <- c(names(my_cat_cols), "Other")
+cat_levels <- cat_levels[cat_levels %in% row_cat_chr]
+row_cat    <- factor(row_cat_chr, levels = cat_levels)
+
+if ("Other" %in% cat_levels) my_cat_cols <- c(my_cat_cols, "Other" = "grey70")
+
+row_ha_cat <- rowAnnotation(
+  Category = row_cat,
+  col = list(Category = my_cat_cols[cat_levels]),
+  gp = gpar(col = NA),
+  width = unit(1.5, "mm"),
+  show_annotation_name = FALSE,
+  annotation_legend_param = list(
+    Category = list(
+      title     = "Category",
+      title_gp  = gpar(fontsize = 8),
+      labels_gp = gpar(fontsize = 6)
+    )
+  )
+)
+
+col_fun <- colorRamp2(
+  c(-2, -1, 0, 1, 2),
+  rev(colorRampPalette(brewer.pal(11, "RdBu"))(5))
+)
+
+ht_pathway <- Heatmap(
+  expr_z,
+  name = "Z-score",
+  col  = col_fun,
+
+  row_split          = row_cat,
+  cluster_rows       = TRUE,
+  cluster_row_slices = FALSE,
+  show_row_dend      = FALSE,
+  row_title_rot      = 0,
+  row_title_gp       = gpar(fontsize = 8, fontface = "bold"),
+  row_title_side     = "left",
+  show_row_names     = TRUE,
+  row_names_gp       = gpar(fontsize = 7),
+
+  cluster_columns    = FALSE,
+  column_split       = cond_vec[colnames(expr_z)],
+  column_title_gp    = gpar(fontsize = 7, fontface = "bold"),
+  column_title_rot   = 45,
+  show_column_names  = TRUE,
+  column_names_gp    = gpar(fontsize = 6),
+  column_names_rot   = 45,
+
+  left_annotation    = row_ha_cat,
+  top_annotation     = col_annotation,
+
+  heatmap_legend_param = list(
+    title         = "Z-score",
+    at            = c(-2, -1, 0, 1, 2),
+    direction     = "vertical",
+    title_gp      = gpar(fontsize = 8),
+    labels_gp     = gpar(fontsize = 6),
+    legend_height = unit(3, "cm")
+  ),
+
+  border     = NA,
+  use_raster = FALSE
+)
+
+draw(ht_pathway,
+     heatmap_legend_side    = "right",
+     annotation_legend_side = "right")
+
+
+```
+
+
+*Draw the per-condition mean pathway-activity heatmap.*
+
+```{r}
+
+drop_rows <- c("LMNB1_expression", "Telomerase_activity")
+
+expr_full <- gsva_df %>%
+  dplyr::filter(!Pathway %in% drop_rows) %>%
+  dplyr::group_by(Pathway, Condition_split) %>%
+  dplyr::summarise(mean_score = mean(Score, na.rm = TRUE), .groups = "drop") %>%
+  pivot_wider(names_from = Condition_split, values_from = mean_score) %>%
+  column_to_rownames("Pathway") %>%
+  as.matrix()
+
+condition_colors_split <- c(
+  "HT YOUNG"      = "#b9d987",
+  "HT AGED"       = "#1B7837",
+  "T4 GC YOUNG"   = "lightpink",
+  "T4 GC AGED"    = "orchid4",
+  "T4 MUT YOUNG"  = "#aecde8",
+  "T4 MUT AGED"   = "#2166AC",
+  "PD YOUNG"      = "#aecde8",
+  "PD AGED"       = "#2166AC"
+)
+
+present_conds <- base::intersect(names(condition_colors_split), colnames(expr_full))
+expr_full     <- expr_full[, present_conds, drop = FALSE]
+
+expr_z <- t(scale(t(expr_full)))
+
+cond_vec <- factor(colnames(expr_z), levels = present_conds)
+names(cond_vec) <- colnames(expr_z)
+
+col_annotation <- HeatmapAnnotation(
+  Condition = cond_vec,
+  col = list(Condition = condition_colors_split),
+  annotation_name_side = "left",
+  annotation_name_gp   = gpar(fontsize = 7),
+  annotation_legend_param = list(
+    title     = "Condition",
+    title_gp  = gpar(fontsize = 8),
+    labels_gp = gpar(fontsize = 6)
+  )
+)
+
+my_cat_cols <- c(
+  "Mitochondria Features" = "#f3722c",
+  "Lipid Remodeling"      = "#edae49",
+  "NESC Features"         = "#95caa6",
+  "Senescence Hallmarks"  = "#4c78a8",
+  "Genome Stability"      = "#8da0cb"
+)
+
+pathway_category <- c(
+  "Mitochondrion organization"                = "Mitochondria Features",
+  "Mitophagy"                                 = "Mitochondria Features",
+  "Macroautophagy"                            = "Mitochondria Features",
+  "Response to oxidative stress"              = "Mitochondria Features",
+  "Lipid metabolic process"                   = "Lipid Remodeling",
+  "Stem identity"                             = "NESC Features",
+  "Ventral midbrain identity"                 = "NESC Features",
+  "Cellular senescence"                       = "Senescence Hallmarks",
+  "SASP"                                      = "Senescence Hallmarks",
+  "Cellular response to DNA damage stimulus"  = "Senescence Hallmarks",
+  "Chromatin organization"                    = "Senescence Hallmarks"
+)
+
+row_cat_chr <- unname(pathway_category[rownames(expr_z)])
+row_cat_chr[is.na(row_cat_chr)] <- "Other"
+
+cat_levels <- c(names(my_cat_cols), "Other")
+cat_levels <- cat_levels[cat_levels %in% row_cat_chr]
+row_cat    <- factor(row_cat_chr, levels = cat_levels)
+
+if ("Other" %in% cat_levels) my_cat_cols <- c(my_cat_cols, "Other" = "grey70")
+
+row_ha_cat <- rowAnnotation(
+  Category = row_cat,
+  col = list(Category = my_cat_cols[cat_levels]),
+  gp = gpar(col = NA),
+  width = unit(1.5, "mm"),
+  show_annotation_name = FALSE,
+  annotation_legend_param = list(
+    Category = list(
+      title     = "Category",
+      title_gp  = gpar(fontsize = 8),
+      labels_gp = gpar(fontsize = 6)
+    )
+  )
+)
+
+col_fun <- colorRamp2(
+  c(-2, -1, 0, 1, 2),
+  rev(colorRampPalette(brewer.pal(11, "RdBu"))(5))
+)
+
+ht_pathway <- Heatmap(
+  expr_z,
+  name = "Z-score",
+  col  = col_fun,
+
+  row_split          = row_cat,
+  cluster_rows       = FALSE,
+  cluster_row_slices = FALSE,
+  show_row_dend      = FALSE,
+  row_title_rot      = 0,
+  row_title_gp       = gpar(fontsize = 8, fontface = "bold"),
+  row_title_side     = "left",
+  show_row_names     = TRUE,
+  row_names_gp       = gpar(fontsize = 7),
+
+  cluster_columns             = FALSE,
+  clustering_distance_columns = "euclidean",
+  clustering_method_columns   = "ward.D2",
+  show_column_dend            = TRUE,
+  column_dend_height          = unit(15, "mm"),
+  show_column_names           = TRUE,
+  column_names_gp             = gpar(fontsize = 7),
+  column_names_rot            = 45,
+
+  left_annotation    = row_ha_cat,
+  top_annotation     = col_annotation,
+
+  heatmap_legend_param = list(
+    title         = "Z-score",
+    at            = c(-2, -1, 0, 1, 2),
+    direction     = "vertical",
+    title_gp      = gpar(fontsize = 8),
+    labels_gp     = gpar(fontsize = 6),
+    legend_height = unit(3, "cm")
+  ),
+
+  border     = NA,
+  use_raster = FALSE
+)
+
+draw(ht_pathway,
+     heatmap_legend_side    = "right",
+     annotation_legend_side = "right")
+
+
+```
+
+
+*Draw the per-sample heatmap annotated with per-line limma AGED-vs-YOUNG contrasts.*
+
+```{r}
+library(limma)
+
+drop_rows <- c("LMNB1_expression", "Telomerase_activity")
+
+expr_full <- gsva_df %>%
+  dplyr::filter(!Pathway %in% drop_rows) %>%
+  dplyr::select(Pathway, Sample, Score) %>%
+  distinct() %>%
+  pivot_wider(names_from = Sample, values_from = Score) %>%
+  column_to_rownames("Pathway") %>%
+  as.matrix()
+
+cond_lookup <- metadata %>%
+  dplyr::select(Sample, Condition_split) %>%
+  distinct()
+
+sample_order <- cond_lookup %>%
+  arrange(Condition_split, Sample) %>%
+  filter(Sample %in% colnames(expr_full)) %>%
+  pull(Sample)
+
+expr_ordered <- expr_full[, sample_order, drop = FALSE]
+expr_z       <- t(scale(t(expr_ordered)))
+
+condition_colors_split <- c(
+  "HT YOUNG"      = "#b9d987",  "HT AGED"      = "#1B7837",
+  "T4 GC YOUNG"   = "lightpink","T4 GC AGED"   = "orchid4",
+  "T4 MUT YOUNG"  = "#aecde8",  "T4 MUT AGED"  = "#2166AC",
+  "PD YOUNG"      = "#aecde8",  "PD AGED"      = "#2166AC"
+)
+
+cond_vec <- cond_lookup %>%
+  filter(Sample %in% sample_order) %>%
+  arrange(match(Sample, sample_order)) %>%
+  pull(Condition_split) %>%
+  factor(levels = names(condition_colors_split))
+names(cond_vec) <- sample_order
+
+group <- cond_vec
+
+levels(group) <- gsub(" ", "_", levels(group))
+
+design <- model.matrix(~ 0 + group)
+colnames(design) <- levels(group)
+
+fit <- lmFit(expr_ordered, design)
+
+contrasts <- makeContrasts(
+  HT     = HT_AGED     - HT_YOUNG,
+  T4_GC  = T4_GC_AGED  - T4_GC_YOUNG,
+  T4_MUT = T4_MUT_AGED - T4_MUT_YOUNG,
+  PD     = PD_AGED     - PD_YOUNG,
+  levels = design
+)
+
+fit2 <- contrasts.fit(fit, contrasts)
+fit2 <- eBayes(fit2)
+
+res_pathway <- purrr::map_dfr(colnames(contrasts), function(cn) {
+  topTable(fit2, coef = cn, number = Inf, sort.by = "none") %>%
+    tibble::rownames_to_column("Pathway") %>%
+    dplyr::mutate(contrast = cn)
+})
+
+
+fdr_thr <- 0.05
+
+sig_matrix <- res_pathway %>%
+  dplyr::mutate(
+    direction = dplyr::case_when(
+      adj.P.Val < fdr_thr & logFC > 0 ~ "Up",
+      adj.P.Val < fdr_thr & logFC < 0 ~ "Down",
+      TRUE ~ "ns"
+    )
+  ) %>%
+  dplyr::select(Pathway, contrast, direction) %>%
+  tidyr::pivot_wider(names_from = contrast, values_from = direction, values_fill = "ns") %>%
+  dplyr::filter(Pathway %in% rownames(expr_z)) %>%
+  dplyr::arrange(match(Pathway, rownames(expr_z))) %>%
+  tibble::column_to_rownames("Pathway")
+
+colnames(sig_matrix) <- c("HT", "T4 GC", "T4 MUT", "PD")
+
+sig_cols <- c("Up" = "#d7191c", "Down" = "#2c7bb6", "ns" = "grey88")
+
+row_ha_sig <- rowAnnotation(
+  df  = sig_matrix,
+  col = list(
+    HT       = sig_cols,
+    "T4 GC"  = sig_cols,
+    "T4 MUT" = sig_cols,
+    PD       = sig_cols
+  ),
+  gp = gpar(col = "white"),
+  width = unit(10, "mm"),
+  annotation_name_gp  = gpar(fontsize = 6),
+  annotation_name_rot = 45,
+  annotation_legend_param = list(
+    HT = list(
+      title     = "AGED vs YOUNG\n(limma FDR < 0.05)",
+      title_gp  = gpar(fontsize = 7),
+      labels_gp = gpar(fontsize = 6),
+      at        = c("Up", "Down", "ns"),
+      labels    = c("Up", "Down", "ns")
+    )
+  ),
+  show_legend = c(TRUE, FALSE, FALSE, FALSE)
+)
+
+col_annotation <- HeatmapAnnotation(
+  Condition = cond_vec,
+  col = list(Condition = condition_colors_split),
+  annotation_name_side = "left",
+  annotation_name_gp   = gpar(fontsize = 7),
+  annotation_legend_param = list(
+    title     = "Condition",
+    title_gp  = gpar(fontsize = 8),
+    labels_gp = gpar(fontsize = 6)
+  )
+)
+
+my_cat_cols <- c(
+  "Mitochondria Features" = "#f3722c",
+  "Lipid Remodeling"      = "#edae49",
+  "NESC Features"         = "#95caa6",
+  "Senescence Hallmarks"  = "#4c78a8",
+  "Genome Stability"      = "#8da0cb"
+)
+
+pathway_category <- c(
+  "Mitochondrion organization"               = "Mitochondria Features",
+  "Mitophagy"                                = "Mitochondria Features",
+  "Macroautophagy"                           = "Mitochondria Features",
+  "Response to oxidative stress"             = "Mitochondria Features",
+  "Lipid metabolic process"                  = "Lipid Remodeling",
+  "Stem identity"                            = "NESC Features",
+  "Ventral midbrain identity"                = "NESC Features",
+  "Cellular senescence"                      = "Senescence Hallmarks",
+  "SASP"                                     = "Senescence Hallmarks",
+  "Cellular response to DNA damage stimulus" = "Senescence Hallmarks",
+  "Chromatin organization"                   = "Senescence Hallmarks"
+)
+
+row_cat_chr <- unname(pathway_category[rownames(expr_z)])
+row_cat_chr[is.na(row_cat_chr)] <- "Other"
+cat_levels <- c(names(my_cat_cols), "Other")
+cat_levels <- cat_levels[cat_levels %in% row_cat_chr]
+row_cat    <- factor(row_cat_chr, levels = cat_levels)
+if ("Other" %in% cat_levels) my_cat_cols <- c(my_cat_cols, "Other" = "grey70")
+
+row_ha_cat <- rowAnnotation(
+  Category = row_cat,
+  col = list(Category = my_cat_cols[cat_levels]),
+  gp = gpar(col = NA),
+  width = unit(1.5, "mm"),
+  show_annotation_name = FALSE,
+  annotation_legend_param = list(
+    Category = list(
+      title     = "Category",
+      title_gp  = gpar(fontsize = 8),
+      labels_gp = gpar(fontsize = 6)
+    )
+  )
+)
+
+col_fun <- colorRamp2(
+  c(-2, -1, 0, 1, 2),
+  rev(colorRampPalette(brewer.pal(11, "RdBu"))(5))
+)
+
+ht_pathway <- Heatmap(
+  expr_z,
+  name = "Z-score",
+  col  = col_fun,
+
+  row_split          = row_cat,
+  cluster_rows       = TRUE,
+  cluster_row_slices = FALSE,
+  show_row_dend      = FALSE,
+  row_title_rot      = 0,
+  row_title_gp       = gpar(fontsize = 8, fontface = "bold"),
+  row_title_side     = "left",
+  show_row_names     = TRUE,
+  row_names_gp       = gpar(fontsize = 7),
+
+  cluster_columns   = FALSE,
+  column_split      = cond_vec[colnames(expr_z)],
+  column_title_gp   = gpar(fontsize = 7, fontface = "bold"),
+  column_title_rot  = 45,
+  show_column_names = TRUE,
+  column_names_gp   = gpar(fontsize = 6),
+  column_names_rot  = 45,
+
+  left_annotation   = row_ha_cat,
+  top_annotation    = col_annotation,
+  right_annotation  = row_ha_sig,
+
+  heatmap_legend_param = list(
+    title         = "Z-score",
+    at            = c(-2, -1, 0, 1, 2),
+    direction     = "vertical",
+    title_gp      = gpar(fontsize = 8),
+    labels_gp     = gpar(fontsize = 6),
+    legend_height = unit(3, "cm")
+  ),
+
+  border     = NA,
+  use_raster = FALSE
+)
+
+draw(ht_pathway,
+     heatmap_legend_side    = "right",
+     annotation_legend_side = "right")
+
+
+```
+
+
+*Project samples onto the HT aging axis in PCA space and plot scores.*
+
+```{r}
+
+ht_young <- pca_df |> filter(Condition_split_new == "HT YOUNG")
+ht_aged  <- pca_df |> filter(Condition_split_new == "HT AGED")
+
+ht_young_center <- colMeans(ht_young[,c("PC1","PC2")])
+ht_aged_center  <- colMeans(ht_aged[,c("PC1","PC2")])
+
+aging_vector <- ht_aged_center - ht_young_center
+
+aging_vector_norm <- aging_vector / sqrt(sum(aging_vector^2))
+
+pca_df$aging_score <- apply(
+  pca_df[,c("PC1","PC2")],
+  1,
+  function(x) sum((x - ht_young_center) * aging_vector_norm)
+)
+
+
+ggplot(pca_df,
+       aes(x = Condition_split_new,
+           y = aging_score,
+           fill = Condition_split_new)) +
+  geom_boxplot(outlier.shape = NA) +
+  geom_jitter(width = 0.2, size = 2,
+              aes(shape = Line)) +
+  theme_bw() +
+  labs(
+    title = "Aging trajectory score",
+    y = "Position along HT aging axis",
+    x = ""
+  ) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+
+*Plot the pathway-score PCA with the HT aging vector overlaid.*
+
+```{r}
+
+ggplot(pca_df,
+       aes(x = PC1,
+           y = PC2,
+           color = Condition_split_new,
+           shape = Line)) +
+  geom_point(size = 4) +
+  geom_segment(
+    aes(x = ht_young_center[1],
+        y = ht_young_center[2],
+        xend = ht_aged_center[1],
+        yend = ht_aged_center[2]),
+    arrow = arrow(length = unit(0.3,"cm")),
+    color = "black",
+    linewidth = 1
+  ) +
+  theme_bw() +
+  labs(title = "PCA of pathway scores with aging trajectory")
+```
+
+
+*Z-score pathway scores per feature and export long and wide tables.*
+
+```{r}
+
+gsva_df_z <- gsva_df |>
+  group_by(Pathway) |>
+  mutate(
+    Score_z = as.numeric(scale(Score))
+  ) |>
+  ungroup()
+
+
+readr::write_csv(gsva_df_z, "processed_data/datasets/gsva_scores_nesc_z_finalfig.csv")
+
+
+gsva_matrix_z <- gsva_df_z |>
+  dplyr::select(Pathway, Sample, Score_z) |>
+  pivot_wider(
+    names_from = Pathway,
+    values_from = Score_z
+  )
+
+
+readr::write_csv(gsva_matrix_z, "processed_data/datasets/gsva_matrix_nesc_finalfig.csv")
+```
+
+
+*Print the R session information for reproducibility.*
+
+```{r}
+sessionInfo()
+```
+
+
