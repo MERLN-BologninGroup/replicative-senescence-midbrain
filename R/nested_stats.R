@@ -1,6 +1,6 @@
 # =============================================================================
 # nested_stats.R — shared statistics for the imaging and qPCR panels
-# (AD-2026-0876, revision, October 2026)
+# (AD-2026-0876)
 #
 # DESIGN (identical in NESCs, astrocytes and midbrain organoids)
 #   Line (cell line)  x  Age (YOUNG / AGED)
@@ -25,9 +25,10 @@
 #   * GLOBAL aging effect (emmeans ~ Age, averaged over the lines)
 #   * per-line aged vs young (emmeans ~ Age | Line), BH across the lines
 #   * GLOBAL presence test (zeros), when >= 10 % of the values are exactly 0
-#   PRIMARY for imaging: units areas/fields = the re-analysis models (.workbook_rows);
-#   unit sections (hMO) = batch-nested model (.batch_rows); the round-shared nested
-#   model is written as SENSITIVITY rows.
+#   PRIMARY for imaging: unit areas (NESC) = batch-nested model with a well term
+#   (.batch_rows); unit fields (astrocytes) = well values, derivation as random
+#   effect (.well_rows); unit sections (hMO) = batch-nested model (.batch_rows);
+#   the round-shared nested model is written as SENSITIVITY rows.
 #   The BH adjustment of the GLOBAL rows across all readouts of one experiment
 #   (one staining or qPCR run, which may span several scripts) is applied
 #   afterwards by R/experiment_bh.R.
@@ -159,6 +160,43 @@ emmeans::emm_options(lmer.df = "satterthwaite", lmerTest.limit = 1e5, pbkrtest.l
     var_round = NA_real_, var_culture = vc$vcov[vc$grp == "Culture"], var_well = if (length(vw)) vw else NA_real_,
     var_residual = vc$vcov[vc$grp == "Residual"], singular = lme4::isSingular(fit),
     n_zero_excluded = sum(d0$y <= 0), unit = unit, stringsAsFactors = FALSE, row.names = NULL)
+}
+
+.well_rows <- function(d0, fig_prefix, panel_id, value_col) {
+  d <- d0
+  d$WellU <- as.character(d$WellU); d$WellU[is.na(d$WellU)] <- "w"
+  # field -> well: arithmetic mean of the field ratios, as in .workbook_rows()
+  # and as the well dots are drawn by sv_panel()
+  w <- stats::aggregate(y ~ Line + Age + Batch + Culture + WellU, d, mean)
+  n_zero <- sum(w$y <= 0)
+  w <- droplevels(w[w$y > 0, ]); w$t <- log(w$y); w$WellU <- factor(w$WellU)
+  ctl <- lme4::lmerControl(check.nobs.vs.nlev = "ignore", check.nobs.vs.nRE = "ignore")
+  fit <- lmerTest::lmer(t ~ Line * Age + (1 | Culture), data = w, control = ctl)
+  r <- rbind(transform(.nested_tidy(fit, FALSE), Comparison = "GLOBAL aging effect"),
+             transform(.nested_tidy(fit, TRUE),  Comparison = "per line, aged vs young"))
+  pl <- r$Comparison == "per line, aged vs young"
+  r$p_BH <- NA_real_; r$p_BH[pl] <- stats::p.adjust(r$p[pl], "BH")
+  a <- tryCatch(as.data.frame(stats::anova(fit)), error = function(e) NULL)
+  if (!is.null(a) && "Line:Age" %in% rownames(a))
+    r <- rbind(r, data.frame(Line = "ALL", est = NA_real_, lo = NA_real_, hi = NA_real_,
+                             df = a["Line:Age", "DenDF"], stat = a["Line:Age", "F value"],
+                             p = a["Line:Age", "Pr(>F)"], p_BH = NA_real_,
+                             Comparison = "Line x Age interaction (size of the aging effect differs between lines)"))
+  cnt <- function(L, A) { s <- w[w$Age == A & (L == "ALL" | w$Line == L), ]
+    sprintf("%d wells / %d derivations", nrow(s), dplyr::n_distinct(s$Culture)) }
+  vc <- as.data.frame(lme4::VarCorr(fit))
+  data.frame(
+    figure = fig_prefix, panel = panel_id, parameter = value_col,
+    comparison = r$Comparison, line = r$Line,
+    n_young = mapply(cnt, r$Line, "YOUNG"), n_aged = mapply(cnt, r$Line, "AGED"),
+    scale = "log (ratio AGED/YOUNG)",
+    estimate = exp(r$est), conf.low = exp(r$lo), conf.high = exp(r$hi),
+    df = r$df, t = r$stat, p_raw = r$p, p_BH_across_lines = r$p_BH,
+    model = "lmer(log well value ~ Line * Age + (1 | Line:Age:Derivation))",
+    random_effects = "(1 | Line:Age:Derivation)",
+    var_round = NA_real_, var_culture = vc$vcov[vc$grp == "Culture"], var_well = NA_real_,
+    var_residual = vc$vcov[vc$grp == "Residual"], singular = lme4::isSingular(fit),
+    n_zero_excluded = n_zero, unit = "wells", stringsAsFactors = FALSE, row.names = NULL)
 }
 
 .binom_rows <- function(d0, fig_prefix, panel_id, value_col) {
@@ -380,8 +418,10 @@ nested_compare <- function(df, value_col, cond_col, batch_col, well_col = NULL,
                    out[pres, ], sens, wb)
     } else if (unit == "fields") {
       sens$comparison <- sub("^SENSITIVITY \\(nested model\\):",
-                             "SENSITIVITY (derivation-nested model):", sens$comparison)
-      out <- rbind(.workbook_rows(d0, unit, fig_prefix, panel_id, value_col), sens)
+                             "SENSITIVITY (field-level nested model):", sens$comparison)
+      wb <- .workbook_rows(d0, unit, fig_prefix, panel_id, value_col)
+      wb$comparison <- paste("SENSITIVITY (wells as independent units):", wb$comparison)
+      out <- rbind(.well_rows(d0, fig_prefix, panel_id, value_col), sens, wb)
     } else {
       out <- rbind(.workbook_rows(d0, unit, fig_prefix, panel_id, value_col), sens)
     }

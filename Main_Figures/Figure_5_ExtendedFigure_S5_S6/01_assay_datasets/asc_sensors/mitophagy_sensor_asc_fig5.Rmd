@@ -90,7 +90,8 @@ map_fifth <- tibble::tribble(
   mutate(metadata_xlsx = metadata_fifth,
          dataset = "LastYOUNG")
 
-map_all <- bind_rows(map_first, map_second, map_third, map_forth, map_fifth)
+# SecondYOUNG (map_forth) is not used, as in Figure 2q.
+map_all <- bind_rows(map_first, map_second, map_third, map_fifth)
 normalize_well <- function(x) {
   x <- as.character(x)
   x <- str_trim(x)
@@ -490,7 +491,8 @@ data_merge_batch <- df %>%
       NA_real_,
       Area_sum_total_MitoPhagy /
         (Area_sum_total_MitoPhagy + Area_sum_total_Mitochondria)
-    )
+    ),
+    folder_id = folder
   )
 
 write.csv(data_merge_batch, "processed_data/datasets/Sensors_finalfig.csv")

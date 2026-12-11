@@ -216,7 +216,7 @@ sv_panel <- function(df, param, cond_col, batch_col, well_col = NULL,
   bmeans <- (if (rep_level == "field") f %>% group_by(Condition, Line, Age, Batch, x) %>%
                summarise(value = if (any(value > 0)) exp(mean(log(value[value > 0]))) else 0, .groups = "drop")
              else wells %>% group_by(Condition, Line, Age, Batch, x) %>%
-               summarise(value = mean(value), .groups = "drop")) %>%
+               summarise(value = if (any(value > 0)) exp(mean(log(value[value > 0]))) else 0, .groups = "drop")) %>%
     left_join(reps %>% group_by(x, Batch) %>% summarise(xb = mean(xj), .groups = "drop"), by = c("x", "Batch"))
   summ <- (if (summary_level == "batch") bmeans else reps) %>% group_by(Condition, x) %>%
     summarise(m = smry(value)["m"], ymin = smry(value)["ymin"], ymax = smry(value)["ymax"],
@@ -434,7 +434,7 @@ sv_save_both <- function(make, file, log = TRUE) {
   collector <- NULL
   gp <- sv_global_p(stats_area, fig_prefix, panel_id, collector)
   draw <- function(...) sv_panel(a, param, cond_col = "Condition", batch_col = "Batch", well_col = "WellKey",
-                rep_level = "well", summary_level = "dots", rep_size = 1.1,
+                rep_level = "well", summary_level = "batch", batch_means = TRUE, rep_size = 0.6,
                 y_crop = "auto", y_from_zero = y_from_zero,
                 stats = stats_area, colors = condition_colors, ylab = ylab,
                 global_p = gp,

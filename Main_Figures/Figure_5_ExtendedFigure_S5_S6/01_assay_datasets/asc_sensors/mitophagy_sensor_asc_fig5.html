@@ -11,7 +11,7 @@
 
 <meta name="author" content="Cora, Virginia (MERLN)" />
 
-<meta name="date" content="2026-12-08" />
+<meta name="date" content="2026-12-10" />
 
 <title>Figure 5 / Extended Figures S5–S6, input dataset — Field-level mitophagy-sensor fractions in young vs aged 2D astrocytes</title>
 
@@ -354,7 +354,7 @@ display: none;
 dataset — Field-level mitophagy-sensor fractions in young vs aged 2D
 astrocytes</h1>
 <h4 class="author">Cora, Virginia (MERLN)</h4>
-<h4 class="date">2026-12-08</h4>
+<h4 class="date">2026-12-10</h4>
 
 </div>
 
@@ -456,7 +456,8 @@ map_fifth &lt;- tibble::tribble(
   mutate(metadata_xlsx = metadata_fifth,
          dataset = &quot;LastYOUNG&quot;)
 
-map_all &lt;- bind_rows(map_first, map_second, map_third, map_forth, map_fifth)
+# SecondYOUNG (map_forth) is not used, as in Figure 2q.
+map_all &lt;- bind_rows(map_first, map_second, map_third, map_fifth)
 normalize_well &lt;- function(x) {
   x &lt;- as.character(x)
   x &lt;- str_trim(x)
@@ -557,12 +558,6 @@ all_joined &lt;- purrr::pmap_dfr(
   meta_skip = 0
 )</code></pre>
 <pre><code>## New names:
-## New names:
-## New names:
-## New names:
-## New names:
-## New names:
-## New names:
 ## New names:
 ## New names:
 ## New names:
@@ -788,21 +783,20 @@ all_filtered &lt;- all_combined %&gt;%
   )
 
 nrow(all_combined)</code></pre>
-<pre><code>## [1] 15024569</code></pre>
+<pre><code>## [1] 12699605</code></pre>
 <pre class="r"><code>nrow(all_filtered)</code></pre>
-<pre><code>## [1] 3185404</code></pre>
+<pre><code>## [1] 2317883</code></pre>
 <pre class="r"><code>unique(all_filtered$Drug)</code></pre>
 <pre><code>## [1] &quot;CTRL&quot;</code></pre>
 <pre class="r"><code>unique(all_filtered$Sensor)</code></pre>
 <pre><code>## [1] &quot;MITO&quot;</code></pre>
 <pre class="r"><code>table(all_filtered$dataset, all_filtered$Batch)</code></pre>
-<pre><code>##              
-##                   D1     D2     D3
-##   FirstOLD    418910 368387 366927
-##   FirstYOUNG  172816 156375 119064
-##   LastOLD     161831 113906  81520
-##   LastYOUNG   167330  79828 110989
-##   SecondYOUNG 269715 432605 165201</code></pre>
+<pre><code>##             
+##                  D1     D2     D3
+##   FirstOLD   418910 368387 366927
+##   FirstYOUNG 172816 156375 119064
+##   LastOLD    161831 113906  81520
+##   LastYOUNG  167330  79828 110989</code></pre>
 <p><em>Recode genotypes, build conditions and set factor
 levels.</em></p>
 <pre class="r"><code>annotate_metadata &lt;- function(df) {
@@ -882,7 +876,8 @@ data_merge_batch &lt;- df %&gt;%
       NA_real_,
       Area_sum_total_MitoPhagy /
         (Area_sum_total_MitoPhagy + Area_sum_total_Mitochondria)
-    )
+    ),
+    folder_id = folder
   )
 
 write.csv(data_merge_batch, &quot;processed_data/datasets/Sensors_finalfig.csv&quot;)</code></pre>

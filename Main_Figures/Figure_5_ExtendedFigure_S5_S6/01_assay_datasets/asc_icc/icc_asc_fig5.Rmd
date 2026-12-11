@@ -481,12 +481,16 @@ denom <- "CountNucAll"
 norm_params <- base::setdiff(params, no_norm_params)
 
 data_merge_batch <- all_filtered %>%
-  group_by(Condition, Batch, Well, Field) %>%
+  group_by(Condition, Batch, folder, Well, Field) %>%
   summarise(
     Sample_Type = dplyr::first(Sample_Type),
     Condition   = dplyr::first(Condition),
     Treatment   = dplyr::first(Treatment),
     Batch       = dplyr::first(Batch),
+    plate_id    = paste(sort(unique(plate)), collapse = " | "),
+    dataset_id  = paste(sort(unique(dataset)), collapse = " | "),
+    folder_id   = paste(sort(unique(folder)), collapse = " | "),
+    n_plates    = dplyr::n_distinct(plate),
 
     across(all_of(norm_params), ~ sum(.x, na.rm = TRUE), .names = "{.col}_sum"),
     across(all_of(no_norm_params), ~ mean(.x, na.rm = TRUE), .names = "{.col}_mean"),
@@ -501,6 +505,9 @@ data_merge_batch <- all_filtered %>%
     )
   )
 
+data_merge_batch <- data_merge_batch %>%
+  dplyr::mutate(Lamin_area_per_nuclear_area = AreaLamin_sum / AreaNuclei_sum)
+
 write.csv(data_merge_batch, "processed_data/datasets/Combo1_finalfig.csv")
 ```
 
@@ -511,7 +518,6 @@ write.csv(data_merge_batch, "processed_data/datasets/Combo1_finalfig.csv")
 
 ```{r generate Combo2 YOUNG annotated table}
 metadata_first  <- "raw_data/Layouts/YOUNG/plates_combined_FirstYOUNG.xlsx"
-metadata_second <- "raw_data/Layouts/YOUNG/plates_combined_SecondYOUNG.xlsx"
 
 root_dir <- "raw_data/COMBO2/YOUNG"
 
@@ -521,6 +527,8 @@ map_first <- tibble::tribble(
   "Plate 1", "Combo 2 CC3NestinTUJ1","combo2reanalysisCC3Nestin and Combo 2 TUJ1",
   "DF_Astro_staining_Combo2_Plate1combo2_20230615_145240_out",
 
+  "Plate 2", "Combo 2 CC3NestinTUJ1","combo2reanalysisCC3Nestin and Combo 2 TUJ1",
+  "DF_Astro_staining_Combo2_FirstStainingSecondAcquirePlate2Combo217072023_20230717_152715_out",
 
   "Plate 3", "Combo 2 CC3NestinTUJ1","combo2reanalysisCC3Nestin and Combo 2 TUJ1",
   "DF_Astro_staining_Combo2_Plate3combo2_20230623_121605_out",
@@ -538,32 +546,9 @@ map_first <- tibble::tribble(
   mutate(metadata_xlsx = metadata_first,
          dataset = "FirstYOUNG")
 
-map_second <- tibble::tribble(
-  ~plate, ~combo, ~additional_info, ~folder,
-
-  "Plate 1", "Combo 2 CC3NestinTUJ1","combo2reanalysisCC3Nestin and Combo 2 TUJ1",
-  "DF_Astro_staining_Combo2_SecondstainingCombo2Plate1SecondAcquire13072023_20230713_172538_out",
-
-  "Plate 2", "Combo 2 CC3NestinTUJ1","combo2reanalysisCC3Nestin and Combo 2 TUJ1",
-  "DF_Astro_staining_Combo2_D1LRRK2MitoCombo208072023_20230708_125501_out",
-
-  "Plate 3", "Combo 2 CC3NestinTUJ1","combo2reanalysisCC3Nestin and Combo 2 TUJ1",
-  "DF_Astro_staining_Combo2_Plate3AstroD2WTAutoWTMitoCombo208072023_20230708_141712_out",
-
-  "Plate 4", "Combo 2 CC3NestinTUJ1","combo2reanalysisCC3Nestin and Combo 2 TUJ1",
-  "DF_Astro_staining_Combo2_Plate4AstroD2LRRK2AutoLRRK2MitoCombo208072023_20230708_155037_out",
-
-  "Plate 5", "Combo 2 CC3NestinTUJ1","combo2reanalysisCC3Nestin and Combo 2 TUJ1",
-  "DF_Astro_staining_Combo2_Plate5AstroD3WTAutoWTMitoCombo208072023_20230708_172619_out",
-
-  "Plate 6", "Combo 2 CC3NestinTUJ1","combo2reanalysisCC3Nestin and Combo 2 TUJ1",
-  "DF_Astro_staining_Combo2_Plate6AstroD3LRRK2AutoLRRK2MitoCombo208072023_20230708_184824_out"
-
-) %>%
-  mutate(metadata_xlsx = metadata_second,
-         dataset = "SecondYOUNG")
-
-map_all <- bind_rows(map_first, map_second)
+# Young Combo 2 = first young staining only (FirstYOUNG plates 1-6), as in Figure 2c.
+# The SecondYOUNG re-staining is not used.
+map_all <- bind_rows(map_first)
 
 normalize_well <- function(x) {
   x <- as.character(x)
@@ -955,12 +940,16 @@ denom <- "AreaNuclei"
 norm_params <- base::setdiff(params, no_norm_params)
 
 data_merge_batch <- all_filtered %>%
-  group_by(Condition, Batch, Well, Field) %>%
+  group_by(Condition, Batch, folder, Well, Field) %>%
   summarise(
     Sample_Type = dplyr::first(Sample_Type),
     Condition   = dplyr::first(Condition),
     Treatment   = dplyr::first(Treatment),
     Batch       = dplyr::first(Batch),
+    plate_id    = paste(sort(unique(plate)), collapse = " | "),
+    dataset_id  = paste(sort(unique(dataset)), collapse = " | "),
+    folder_id   = paste(sort(unique(folder)), collapse = " | "),
+    n_plates    = dplyr::n_distinct(plate),
 
     across(all_of(norm_params), ~ sum(.x, na.rm = TRUE), .names = "{.col}_sum"),
     across(all_of(no_norm_params), ~ mean(.x, na.rm = TRUE), .names = "{.col}_mean"),
@@ -1410,12 +1399,16 @@ denom <- "AreaNuclei"
 norm_params <- base::setdiff(params, no_norm_params)
 
 data_merge_batch <- all_filtered %>%
-  group_by(Condition, Batch, Well, Field) %>%
+  group_by(Condition, Batch, folder, Well, Field) %>%
   summarise(
     Sample_Type = dplyr::first(Sample_Type),
     Condition   = dplyr::first(Condition),
     Treatment   = dplyr::first(Treatment),
     Batch       = dplyr::first(Batch),
+    plate_id    = paste(sort(unique(plate)), collapse = " | "),
+    dataset_id  = paste(sort(unique(dataset)), collapse = " | "),
+    folder_id   = paste(sort(unique(folder)), collapse = " | "),
+    n_plates    = dplyr::n_distinct(plate),
 
     across(all_of(norm_params), ~ sum(.x, na.rm = TRUE), .names = "{.col}_sum"),
     across(all_of(no_norm_params), ~ mean(.x, na.rm = TRUE), .names = "{.col}_mean"),
@@ -1871,12 +1864,16 @@ denom <- "AreaNuclei"
 norm_params <- base::setdiff(params, no_norm_params)
 
 data_merge_batch <- all_filtered %>%
-  group_by(Condition, Batch, Well, Field) %>%
+  group_by(Condition, Batch, folder, Well, Field) %>%
   summarise(
     Sample_Type = dplyr::first(Sample_Type),
     Condition   = dplyr::first(Condition),
     Treatment   = dplyr::first(Treatment),
     Batch       = dplyr::first(Batch),
+    plate_id    = paste(sort(unique(plate)), collapse = " | "),
+    dataset_id  = paste(sort(unique(dataset)), collapse = " | "),
+    folder_id   = paste(sort(unique(folder)), collapse = " | "),
+    n_plates    = dplyr::n_distinct(plate),
 
     across(all_of(norm_params), ~ sum(.x, na.rm = TRUE), .names = "{.col}_sum"),
     across(all_of(no_norm_params), ~ mean(.x, na.rm = TRUE), .names = "{.col}_mean"),

@@ -43,12 +43,11 @@ knitted.
 | `mo_icc/` | `icc_mo_fig5.Rmd` | `53bp1`, `h2ax`, `merge` | yes |
 | `mo_qpcr/` | `qpcr_mo_fig5_02.Rmd`, `_03` | `01005`, `01006` | yes (technical-failure rule as in Fig 3 / Ext Fig 3) |
 | `mo_lipidomics/` | `lipidomics_mo_fig5.Rmd` | `lipidomics_mainclass` | yes |
-| `asc_betagal/`, `asc_icc/`, `asc_mito/`, `asc_sensors/` | — | — | **no**: since 24 Oct 2026 stage 2 reads the astrocyte values from the Figure 2 panel tables (`Figure_2/*/processed_data/datasets/Fig2_<panel>_fields.csv`) |
+| `asc_betagal/` | `betagal_asc_fig5.Rmd` | `betagal` | yes |
+| `asc_icc/` | `icc_asc_fig5.Rmd` | `Combo1`, `Combo2`, `Combo3`, `Combo4` | yes |
+| `asc_mito/` | `mitochondria_asc_fig5.Rmd` | `TOM20` | yes |
+| `asc_sensors/` | `mitophagy_sensor_asc_fig5.Rmd` | `Sensors` | yes |
 
-Raw-data check (26 Oct 2026): 506 of the 509 raw files in the stage-1 folders are byte-identical to the files
-used by the manuscript scripts. The other three are `nesc_rnaseq/raw_data/TelomeraseScores.txt` (identical to
-the Figure 1 output), `nesc_rnaseq/raw_data/dds_treatment.rds` and `mo_lipidomics/raw_data/lipidomics_ann.csv`
-(same 491 lipids x 24 samples and identical main-class totals as the Figure 4 annotated table).
 
 ## Stage 2 — integration
 
@@ -61,7 +60,7 @@ generated yet. To add or move a dataset, edit that one table.
 | Folder | Script | Reads from | Writes |
 |---|---|---|---|
 | `nesc/` | `nesc_merge_fig5.R` | `nesc_icc` (7), `nesc_rnaseq` (1) | `nesc_z_finalfig_{formatted,unformatted}.csv` |
-| `asc/` | `asc_merge_fig5.R` | Figure 2 panel tables `Fig2_{c,e,g,i,k,m,o,p,q,s}_fields.csv` (knit Figure 2 first) | `asc_z_finalfig_{formatted,unformatted}.csv` |
+| `asc/` | `asc_merge_fig5.R` | `asc_icc` (5), `asc_betagal` (2), `asc_mito` (4), `asc_sensors` (1) | `asc_z_finalfig_{formatted,unformatted}.csv` |
 | `mo/` | `mo_merge_fig5.R` | `mo_icc` (3), `mo_qpcr` (3), `mo_lipidomics` (1) | `mo_z_finalfig_{formatted,unformatted}.csv` |
 
 ## Stage 3 — panels
@@ -79,12 +78,11 @@ tables to `processed_data/results/`.
 ---
 
 ## Run order
-1. Manuscript scripts first: Figure 2 (all four panel scripts, they write the `Fig2_*_fields.csv` tables used for astrocytes).
-2. Stage 1: `nesc_icc`, `nesc_rnaseq`, `mo_icc`, `mo_qpcr` (02, 03), `mo_lipidomics`.
-3. Stage 2: `nesc`, `asc`, `mo`.
-4. Stage 3: `03_panels/nesc`, `asc`, `mo`, then `combined`.
-5. `04_scores/PES_all_celltypes.Rmd`.
+1. Stage 1: `nesc_icc`, `nesc_rnaseq`, `mo_icc`, `mo_qpcr` (02, 03), `mo_lipidomics`, `asc_betagal`, `asc_icc`, `asc_mito`, `asc_sensors`.
+2. Stage 2: `nesc`, `asc`, `mo`.
+3. Stage 3: `03_panels/nesc`, `asc`, `mo`, then `combined`.
+4. `04_scores/PES_all_celltypes.Rmd`.
 
 Only readouts shown elsewhere in the manuscript enter Figure 5 (NESC: Fig 1, Ext Fig 1; astrocytes: Fig 2,
 Ext Fig 2; hMOs: Fig 3, Ext Fig 3, Fig 4 / Ext Fig 4 lipid classes). Feature labels follow the manuscript
-wording (26 Oct 2026).
+wording.

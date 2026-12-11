@@ -75,7 +75,7 @@ FIG5 <- file.path(MAIN, "Figure_5_ExtendedFigure_S5_S6")
 panels <- c(
   file.path(MAIN, "Figure_1/Panel_C_F_G_K_L/RNASeq_NESC.Rmd"),
   file.path(MAIN, "Figure_1/Panel_D_E_I_J_N_P/icc_nesc_main.Rmd"),
-  file.path(MAIN, "Figure_2/Panel_C_G_K/icc_asc_main.Rmd"),
+  file.path(MAIN, "Figure_2/Panel_C_G_I_K/icc_asc_main.Rmd"),
   file.path(MAIN, "Figure_2/Panel_E/betagal_asc_main.Rmd"),
   file.path(MAIN, "Figure_2/Panel_M_N_O/mitochondria_asc_main.Rmd"),
   file.path(MAIN, "Figure_2/Panel_Q/mitophagy_sensor_asc_main.Rmd"),

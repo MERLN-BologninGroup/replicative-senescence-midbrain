@@ -35,7 +35,7 @@ Main_Figures/
 │   ├── Panel_D_E_I_J_N_P/    icc_nesc_main.Rmd           NESC immunocytochemistry
 │   └── Panel_B, H, M, O/     micrographs only
 ├── Figure_2/
-│   ├── Panel_C_G_K/          icc_asc_main.Rmd            astrocyte immunocytochemistry
+│   ├── Panel_C_G_I_K/        icc_asc_main.Rmd            astrocyte immunocytochemistry
 │   ├── Panel_E/              betagal_asc_main.Rmd        SA-β-gal
 │   ├── Panel_M_N_O/          mitochondria_asc_main.Rmd   TOM20 mitochondrial morphology
 │   ├── Panel_Q/              mitophagy_sensor_asc_main.Rmd
@@ -66,7 +66,7 @@ ExtendedFigure_S1 `Panel_A`, `Panel_C`, `Panel_E` hold micrographs only.
 R/                            shared code used by every panel script
 Supplementary_Tables/         where the statistics builder writes its output
 Rebuttal/                     revision analyses, checks and response documents
-Revision_1/ … Revision_3/   manuscript and supplement per revision round
+Revision_1/ … Revision_4/   manuscript and supplement per revision round
 ```
 
 Only `R/`, `Main_Figures/` and `Extended_Figures/` are tracked in Git; the other folders are
@@ -76,13 +76,11 @@ local working directories. See *Data availability and how to reproduce*.
 > the manuscript. The folder names predate the journal's terminology and were kept so that file
 > paths stay stable across revisions.
 
-The `.ai` files in each figure folder are the Illustrator assemblies; `_rev2` and `_rev3` are the
-versions submitted in the second and third revision rounds.
 
 ### Inside a panel-group folder
 
 ```text
-Panel_C_G_K/
+Panel_C_G_I_K/
 ├── icc_asc_main.Rmd
 ├── raw_data/                 instrument exports and plate layouts
 └── processed_data/
@@ -93,8 +91,8 @@ Panel_C_G_K/
 ```
 
 Each script reads only from its own `raw_data/` and writes only into its own `processed_data/`,
-so knitting a script regenerates every output it owns and nothing else. The one exception is the
-Figure 5 pipeline, which deliberately reads the published panel tables of Figures 1–4 (see
+so knitting a script regenerates every output it owns and nothing else. The Figure 5 pipeline is
+the one place where folders depend on each other, and only between its own four stages (see
 below).
 
 ---
@@ -111,33 +109,40 @@ below).
 ### The model
 
 All imaging and qPCR panels are fitted on the log scale, so every reported effect is a ratio of
-aged to young. The replicate unit is the passage (NESCs), the well or derivation (astrocytes),
+aged to young. The replicate unit is the passage (NESCs), the derivation (astrocytes),
 the organoid batch (organoids) and the acquisition round (qPCR):
 
 ```r
-# imaging, mixed model
+# imaging
 lmer(log(area) ~ Line * Age + (1 | Line:Age:Passage)
-                           + (1 | Line:Age:Passage:Well))  # NESC
-lm (log(well mean) ~ Line * Age)                          # ASC
-lmer(log(section) ~ Line * Age + (1 | Line:Age:Batch))    # hMO
+                            + (1 | Line:Age:Passage:Well))   # NESC, areas in wells in passages
+lmer(log(well mean) ~ Line * Age
+                            + (1 | Line:Age:Derivation))     # ASC, fields per well, wells in derivations
+lmer(log(section) ~ Line * Age + (1 | Line:Age:Batch))       # hMO, sections in batches
 # qPCR
-lmer(log(2^-ddCt) ~ Line * Age + (1 | Round))
+lmer(log(2^-ddCt) ~ Line * Age + (1 | Round))                # Round = Age:Batch
 ```
 
-Degrees of freedom are Satterthwaite, so the aging contrast is tested against culture-to-culture
-and round-to-round variation rather than field scatter. A random term that the design cannot
-support is dropped before fitting; a term that is fitted but whose variance is estimated at zero
-is kept, which lme4 reports as a boundary (singular) fit and which the `singular` column of each
-results CSV records. In that case the estimates, standard errors and degrees of freedom coincide
-with those of the corresponding fixed-effects model.
+Degrees of freedom are Satterthwaite for the mixed models, so the aging contrast is tested
+against culture-to-culture, derivation-to-derivation and round-to-round variation rather than
+field or well scatter; the NESC global model is an ordinary linear model and uses residual
+degrees of freedom.
+A random term that the design cannot support is dropped before fitting; a term that is fitted but
+whose variance is estimated at zero is kept, which lme4 reports as a boundary (singular) fit and
+which the `singular` column of each results CSV records. In that case the estimates, standard
+errors and degrees of freedom coincide with those of the corresponding fixed-effects model.
 
-Line-specific aging contrasts come from `emmeans`; the overall aging effect is estimated from the
-additive model (`~ Line + Age`, or the equal-weight average of the line-specific log fold changes
-where no single model is fitted), and the `Line × Age` term is reported separately as a secondary
-test of whether the lines differ in the size of the effect.
-Zeros cannot be log-transformed: they are excluded from the log model, counted in
-`n_zero_excluded`, and where frequent a presence/absence model with the same random structure is
-added.
+Line-specific aging contrasts come from `emmeans` (`~ Age | Line`). The overall aging effect is
+the marginal `emmeans` contrast over Age (`~ Age`), which averages the line-specific effects with
+equal weight; for the NESC readouts it is instead refitted as the additive model `~ Line + Age`.
+The `Line × Age` term is reported separately as a secondary test of whether the lines differ in
+the size of the effect.
+
+Zeros cannot be log-transformed: they are excluded from the log model and counted in
+`n_zero_excluded`. Where at least ten values and at least 10 % of them are exactly zero, an
+additive presence/absence model is added as a secondary test —
+`glmer(present ~ Line + Age + (1 | Round) + (1 | Culture))`, or `(1 | WellU)` for the astrocyte
+wells — reported as an odds ratio.
 
 ---
 
@@ -160,11 +165,16 @@ stage's outputs. They must be run in order.
                       the Proliferative Exhaustion Score and its leave-one-line-out validation
 ```
 
-The astrocyte readouts in stage 02 are read directly from the Figure 2 and Supplementary
-Figure 2 panel tables (`Fig2_<panel>_fields.csv`, `ExtFig2_b_fields.csv`), so Figure 5 uses
-exactly the quantities, fields, wells and acquisition rounds of the published panels. A change
-to a panel script therefore propagates: re-knit the panel, then its stage-01 folder, then
-`02_integration`, then `03_panels`, then `04_scores`.
+All three cell types follow the same route: stage 02 reads only the stage-01 outputs. Stage 01
+recomputes each readout from its own `raw_data/` exactly as the corresponding manuscript panel
+does, so Figure 5 uses the same quantities, fields, wells and acquisition rounds as the published
+panels while remaining self-contained. Verified at field level against the Figure 2 tables for
+the astrocyte readouts.
+
+A change to a readout therefore propagates through the stages, not across figures: re-run the
+stage-01 folder, then `02_integration`, then `03_panels`, then `04_scores`. The equivalent change
+must be made in the manuscript panel script as well, since the two now compute the readout
+independently.
 
 `Figure_5_ExtendedFigure_S5_S6/README.md` documents the pipeline in more detail.
 
@@ -222,18 +232,21 @@ Package versions are recorded rather than pinned: a full run of `R/knit_all.R` w
 `R/session_info.txt`, listing the R version, the platform and every package version that was
 actually loaded, with the number of scripts that loaded each. There is no `renv.lock`.
 
-Image analysis was performed with custom MATLAB and Python routines; the MATLAB
-dependencies are distributed with each image-analysis output folder under the corresponding
-`raw_data/`.
+Image analysis was performed with custom MATLAB and Python routines, which are not tracked in
+this repository. They are distributed with the data: the Python segmentation and quantification
+pipeline for the NESC immunostainings under `raw_data/scripts/` (one folder per staining
+combination, with its `requirements.txt`), and the MATLAB dependencies of the high-content
+astrocyte pipeline inside each image-analysis output folder under the corresponding `raw_data/`.
 
 ---
 
 ## Data availability and how to reproduce
 
-Only code is tracked here: `R/`, `Main_Figures/`, `Extended_Figures/` and, inside them, the
+Only the R code is tracked here: `R/`, `Main_Figures/`, `Extended_Figures/` and, inside them, the
 `.Rmd` and `.R` scripts and the knitted `.html` reports. Every `raw_data/` and `processed_data/`
-tree is excluded by `.gitignore`, together with the manuscript documents, the Illustrator
-assemblies, the supplementary tables and the `Rebuttal/` working folder.
+tree is excluded by `.gitignore`, together with the image-analysis pipelines, the manuscript
+documents, the Illustrator assemblies, the supplementary tables and the `Rebuttal/` working
+folder.
 
 The data are deposited separately. The deposit mirrors this repository's folder structure, so to
 reproduce the analysis:
@@ -260,8 +273,8 @@ reproduce the analysis:
 
 4. To run a single script instead, knit it with its own folder as the working directory — the
    scripts use paths relative to their own location. The Figure 5 stages must then be run in
-   order (see *Figure 5 pipeline* above): stage 02 reads the panel tables written by the Figure 2
-   and Supplementary Figure 2 scripts, so those panels must be knitted first. The stage-02
+   order (see *Figure 5 pipeline* above), because each stage reads the previous one; the Figure 1–4
+   panel scripts are not prerequisites. The stage-02
    scripts are plain `.R` files that set their own working directory, so they run either from
    RStudio or with `Rscript <script>.R`.
 

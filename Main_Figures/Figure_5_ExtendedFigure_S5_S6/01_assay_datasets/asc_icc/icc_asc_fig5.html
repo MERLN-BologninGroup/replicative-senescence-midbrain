@@ -11,7 +11,7 @@
 
 <meta name="author" content="Cora, Virginia (MERLN)" />
 
-<meta name="date" content="2026-12-08" />
+<meta name="date" content="2026-12-10" />
 
 <title>Figure 5 / Extended Figures S5–S6, input dataset — Per-field high-content ICC marker tables (Combos 1–4) in young vs aged 2D astrocytes</title>
 
@@ -354,7 +354,7 @@ display: none;
 dataset — Per-field high-content ICC marker tables (Combos 1–4) in young
 vs aged 2D astrocytes</h1>
 <h4 class="author">Cora, Virginia (MERLN)</h4>
-<h4 class="date">2026-12-08</h4>
+<h4 class="date">2026-12-10</h4>
 
 </div>
 
@@ -873,12 +873,16 @@ denom &lt;- &quot;CountNucAll&quot;
 norm_params &lt;- base::setdiff(params, no_norm_params)
 
 data_merge_batch &lt;- all_filtered %&gt;%
-  group_by(Condition, Batch, Well, Field) %&gt;%
+  group_by(Condition, Batch, folder, Well, Field) %&gt;%
   summarise(
     Sample_Type = dplyr::first(Sample_Type),
     Condition   = dplyr::first(Condition),
     Treatment   = dplyr::first(Treatment),
     Batch       = dplyr::first(Batch),
+    plate_id    = paste(sort(unique(plate)), collapse = &quot; | &quot;),
+    dataset_id  = paste(sort(unique(dataset)), collapse = &quot; | &quot;),
+    folder_id   = paste(sort(unique(folder)), collapse = &quot; | &quot;),
+    n_plates    = dplyr::n_distinct(plate),
 
     across(all_of(norm_params), ~ sum(.x, na.rm = TRUE), .names = &quot;{.col}_sum&quot;),
     across(all_of(no_norm_params), ~ mean(.x, na.rm = TRUE), .names = &quot;{.col}_mean&quot;),
@@ -893,6 +897,9 @@ data_merge_batch &lt;- all_filtered %&gt;%
     )
   )
 
+data_merge_batch &lt;- data_merge_batch %&gt;%
+  dplyr::mutate(Lamin_area_per_nuclear_area = AreaLamin_sum / AreaNuclei_sum)
+
 write.csv(data_merge_batch, &quot;processed_data/datasets/Combo1_finalfig.csv&quot;)</code></pre>
 </div>
 <div id="combo2" class="section level2">
@@ -900,7 +907,6 @@ write.csv(data_merge_batch, &quot;processed_data/datasets/Combo1_finalfig.csv&qu
 <p><em>Read and annotate the young Combo 2 (CC3/Nestin/TUJ1)
 plates.</em></p>
 <pre class="r"><code>metadata_first  &lt;- &quot;raw_data/Layouts/YOUNG/plates_combined_FirstYOUNG.xlsx&quot;
-metadata_second &lt;- &quot;raw_data/Layouts/YOUNG/plates_combined_SecondYOUNG.xlsx&quot;
 
 root_dir &lt;- &quot;raw_data/COMBO2/YOUNG&quot;
 
@@ -910,6 +916,8 @@ map_first &lt;- tibble::tribble(
   &quot;Plate 1&quot;, &quot;Combo 2 CC3NestinTUJ1&quot;,&quot;combo2reanalysisCC3Nestin and Combo 2 TUJ1&quot;,
   &quot;DF_Astro_staining_Combo2_Plate1combo2_20230615_145240_out&quot;,
 
+  &quot;Plate 2&quot;, &quot;Combo 2 CC3NestinTUJ1&quot;,&quot;combo2reanalysisCC3Nestin and Combo 2 TUJ1&quot;,
+  &quot;DF_Astro_staining_Combo2_FirstStainingSecondAcquirePlate2Combo217072023_20230717_152715_out&quot;,
 
   &quot;Plate 3&quot;, &quot;Combo 2 CC3NestinTUJ1&quot;,&quot;combo2reanalysisCC3Nestin and Combo 2 TUJ1&quot;,
   &quot;DF_Astro_staining_Combo2_Plate3combo2_20230623_121605_out&quot;,
@@ -927,32 +935,9 @@ map_first &lt;- tibble::tribble(
   mutate(metadata_xlsx = metadata_first,
          dataset = &quot;FirstYOUNG&quot;)
 
-map_second &lt;- tibble::tribble(
-  ~plate, ~combo, ~additional_info, ~folder,
-
-  &quot;Plate 1&quot;, &quot;Combo 2 CC3NestinTUJ1&quot;,&quot;combo2reanalysisCC3Nestin and Combo 2 TUJ1&quot;,
-  &quot;DF_Astro_staining_Combo2_SecondstainingCombo2Plate1SecondAcquire13072023_20230713_172538_out&quot;,
-
-  &quot;Plate 2&quot;, &quot;Combo 2 CC3NestinTUJ1&quot;,&quot;combo2reanalysisCC3Nestin and Combo 2 TUJ1&quot;,
-  &quot;DF_Astro_staining_Combo2_D1LRRK2MitoCombo208072023_20230708_125501_out&quot;,
-
-  &quot;Plate 3&quot;, &quot;Combo 2 CC3NestinTUJ1&quot;,&quot;combo2reanalysisCC3Nestin and Combo 2 TUJ1&quot;,
-  &quot;DF_Astro_staining_Combo2_Plate3AstroD2WTAutoWTMitoCombo208072023_20230708_141712_out&quot;,
-
-  &quot;Plate 4&quot;, &quot;Combo 2 CC3NestinTUJ1&quot;,&quot;combo2reanalysisCC3Nestin and Combo 2 TUJ1&quot;,
-  &quot;DF_Astro_staining_Combo2_Plate4AstroD2LRRK2AutoLRRK2MitoCombo208072023_20230708_155037_out&quot;,
-
-  &quot;Plate 5&quot;, &quot;Combo 2 CC3NestinTUJ1&quot;,&quot;combo2reanalysisCC3Nestin and Combo 2 TUJ1&quot;,
-  &quot;DF_Astro_staining_Combo2_Plate5AstroD3WTAutoWTMitoCombo208072023_20230708_172619_out&quot;,
-
-  &quot;Plate 6&quot;, &quot;Combo 2 CC3NestinTUJ1&quot;,&quot;combo2reanalysisCC3Nestin and Combo 2 TUJ1&quot;,
-  &quot;DF_Astro_staining_Combo2_Plate6AstroD3LRRK2AutoLRRK2MitoCombo208072023_20230708_184824_out&quot;
-
-) %&gt;%
-  mutate(metadata_xlsx = metadata_second,
-         dataset = &quot;SecondYOUNG&quot;)
-
-map_all &lt;- bind_rows(map_first, map_second)
+# Young Combo 2 = first young staining only (FirstYOUNG plates 1-6), as in Figure 2c.
+# The SecondYOUNG re-staining is not used.
+map_all &lt;- bind_rows(map_first)
 
 normalize_well &lt;- function(x) {
   x &lt;- as.character(x)
@@ -1072,11 +1057,6 @@ all_joined &lt;- purrr::pmap_dfr(
   meta_skip = 0
 )</code></pre>
 <pre><code>## New names:
-## New names:
-## New names:
-## New names:
-## New names:
-## New names:
 ## New names:
 ## New names:
 ## New names:
@@ -1290,9 +1270,9 @@ all_filtered &lt;- all_combined %&gt;%
   )
 
 nrow(all_combined)</code></pre>
-<pre><code>## [1] 3680</code></pre>
+<pre><code>## [1] 2560</code></pre>
 <pre class="r"><code>nrow(all_filtered)</code></pre>
-<pre><code>## [1] 1136</code></pre>
+<pre><code>## [1] 752</code></pre>
 <pre class="r"><code>unique(all_filtered$Drug_Treatment)</code></pre>
 <pre><code>## [1] &quot;CTRL&quot;</code></pre>
 <pre class="r"><code>unique(all_filtered$Sensor)</code></pre>
@@ -1300,11 +1280,10 @@ nrow(all_combined)</code></pre>
 <pre class="r"><code>unique(all_filtered$Staining_Combination)</code></pre>
 <pre><code>## [1] &quot;C2&quot;</code></pre>
 <pre class="r"><code>table(all_filtered$dataset, all_filtered$Batch)</code></pre>
-<pre><code>##              
-##                D1  D2  D3
-##   FirstOLD     96 160 128
-##   FirstYOUNG  160  32 128
-##   SecondYOUNG 160 160 112</code></pre>
+<pre><code>##             
+##               D1  D2  D3
+##   FirstOLD    96 160 128
+##   FirstYOUNG 160  80 128</code></pre>
 <p><em>Recode genotypes, build conditions and set factor
 levels.</em></p>
 <pre class="r"><code>annotate_metadata &lt;- function(df) {
@@ -1355,12 +1334,16 @@ denom &lt;- &quot;AreaNuclei&quot;
 norm_params &lt;- base::setdiff(params, no_norm_params)
 
 data_merge_batch &lt;- all_filtered %&gt;%
-  group_by(Condition, Batch, Well, Field) %&gt;%
+  group_by(Condition, Batch, folder, Well, Field) %&gt;%
   summarise(
     Sample_Type = dplyr::first(Sample_Type),
     Condition   = dplyr::first(Condition),
     Treatment   = dplyr::first(Treatment),
     Batch       = dplyr::first(Batch),
+    plate_id    = paste(sort(unique(plate)), collapse = &quot; | &quot;),
+    dataset_id  = paste(sort(unique(dataset)), collapse = &quot; | &quot;),
+    folder_id   = paste(sort(unique(folder)), collapse = &quot; | &quot;),
+    n_plates    = dplyr::n_distinct(plate),
 
     across(all_of(norm_params), ~ sum(.x, na.rm = TRUE), .names = &quot;{.col}_sum&quot;),
     across(all_of(no_norm_params), ~ mean(.x, na.rm = TRUE), .names = &quot;{.col}_mean&quot;),
@@ -1826,12 +1809,16 @@ denom &lt;- &quot;AreaNuclei&quot;
 norm_params &lt;- base::setdiff(params, no_norm_params)
 
 data_merge_batch &lt;- all_filtered %&gt;%
-  group_by(Condition, Batch, Well, Field) %&gt;%
+  group_by(Condition, Batch, folder, Well, Field) %&gt;%
   summarise(
     Sample_Type = dplyr::first(Sample_Type),
     Condition   = dplyr::first(Condition),
     Treatment   = dplyr::first(Treatment),
     Batch       = dplyr::first(Batch),
+    plate_id    = paste(sort(unique(plate)), collapse = &quot; | &quot;),
+    dataset_id  = paste(sort(unique(dataset)), collapse = &quot; | &quot;),
+    folder_id   = paste(sort(unique(folder)), collapse = &quot; | &quot;),
+    n_plates    = dplyr::n_distinct(plate),
 
     across(all_of(norm_params), ~ sum(.x, na.rm = TRUE), .names = &quot;{.col}_sum&quot;),
     across(all_of(no_norm_params), ~ mean(.x, na.rm = TRUE), .names = &quot;{.col}_mean&quot;),
@@ -2289,12 +2276,16 @@ denom &lt;- &quot;AreaNuclei&quot;
 norm_params &lt;- base::setdiff(params, no_norm_params)
 
 data_merge_batch &lt;- all_filtered %&gt;%
-  group_by(Condition, Batch, Well, Field) %&gt;%
+  group_by(Condition, Batch, folder, Well, Field) %&gt;%
   summarise(
     Sample_Type = dplyr::first(Sample_Type),
     Condition   = dplyr::first(Condition),
     Treatment   = dplyr::first(Treatment),
     Batch       = dplyr::first(Batch),
+    plate_id    = paste(sort(unique(plate)), collapse = &quot; | &quot;),
+    dataset_id  = paste(sort(unique(dataset)), collapse = &quot; | &quot;),
+    folder_id   = paste(sort(unique(folder)), collapse = &quot; | &quot;),
+    n_plates    = dplyr::n_distinct(plate),
 
     across(all_of(norm_params), ~ sum(.x, na.rm = TRUE), .names = &quot;{.col}_sum&quot;),
     across(all_of(no_norm_params), ~ mean(.x, na.rm = TRUE), .names = &quot;{.col}_mean&quot;),

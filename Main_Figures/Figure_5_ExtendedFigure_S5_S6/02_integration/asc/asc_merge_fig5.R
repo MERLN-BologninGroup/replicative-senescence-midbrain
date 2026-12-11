@@ -24,39 +24,41 @@ local({
   setwd(d)
 })
 
-FIG2 <- "../../../Figure_2"
-EXT2 <- "../../../../Extended_Figures/ExtendedFigure_S2"
+# Stage-1 astrocyte tables (01_assay_datasets/asc_*), built with the same raw files,
+# plate selection and per-field aggregation as Figure 2 / Supplementary Figure 2.
+S1 <- "../../01_assay_datasets"
 SRC <- tribble(
-  ~feature,                        ~prefix,    ~panel, ~root, ~folder,            ~column,                         ~modality,
-  "AreaLamin_over_AreaNuclei",     "Fig2",     "g",    FIG2,  "Panel_C_G_K",   "Lamin_area_per_nuclear_area",   "icc",
-  "CC3ByNc_mean",                  "Fig2",     "c",    FIG2,  "Panel_C_G_K",   "CC3ByNc_mean",                  "icc",
-  "Ki67ByNc_mean",                 "ExtFig2",  "b",    EXT2,  "Panel_B",       "Ki67ByNc_mean",                 "icc",
-  "a53BP1ByNc_mean",               "Fig2",     "i",    FIG2,  "Panel_C_G_K",   "a53BP1ByNc_mean",               "icc",
-  "BP21ByNuc_mean",                "Fig2",     "k",    FIG2,  "Panel_C_G_K",   "BP21ByNuc_mean",                "icc",
-  "MitoArea_per_nucleus",          "Fig2",     "m",    FIG2,  "Panel_M_N_O",   "MitoArea_per_nucleus",          "icc",
-  "TotalLinkCount_per_skel",       "Fig2",     "n",    FIG2,  "Panel_M_N_O",   "TotalLinkCount_per_skel",       "icc",
-  "MitoShapeBySurface_mean",       "Fig2",     "o",    FIG2,  "Panel_M_N_O",   "MitoShapeBySurface_mean",       "icc",
-  "MitoBodycountByMitocount_mean", "Fig2",     "m",    FIG2,  "Panel_M_N_O",   "MitoBodycountByMitocount_mean", "icc",
-  "betaGalAreaTotal_mean",         "Fig2",     "e",    FIG2,  "Panel_E",       "betaGalAreaTotal_mean",         "betagal",
-  "NucAreaTotal_norm_mean",        "Fig2",     "e",    FIG2,  "Panel_E",       "NucAreaTotal_norm_mean",        "betagal",
-  "Mitophagy_fraction_area",       "Fig2",     "q",    FIG2,  "Panel_Q",       "Mitophagy_fraction_area",       "livecell"
+  ~feature,                        ~file,                                                    ~column,                         ~modality,
+  "AreaLamin_over_AreaNuclei",     "asc_icc/processed_data/datasets/Combo1_finalfig.csv",     "Lamin_area_per_nuclear_area",   "icc",
+  "CC3ByNc_mean",                  "asc_icc/processed_data/datasets/Combo2_finalfig.csv",     "CC3ByNc_mean",                  "icc",
+  "Ki67ByNc_mean",                 "asc_icc/processed_data/datasets/Combo3_finalfig.csv",     "Ki67ByNc_mean",                 "icc",
+  "a53BP1ByNc_mean",               "asc_icc/processed_data/datasets/Combo4_finalfig.csv",     "a53BP1ByNc_mean",               "icc",
+  "BP21ByNuc_mean",                "asc_icc/processed_data/datasets/Combo4_finalfig.csv",     "BP21ByNuc_mean",                "icc",
+  "MitoArea_per_nucleus",          "asc_mito/processed_data/datasets/TOM20_finalfig.csv",     "MitoArea_per_nucleus",          "icc",
+  "TotalLinkCount_per_skel",       "asc_mito/processed_data/datasets/TOM20_finalfig.csv",     "TotalLinkCount_per_skel",       "icc",
+  "MitoShapeBySurface_mean",       "asc_mito/processed_data/datasets/TOM20_finalfig.csv",     "MitoShapeBySurface_mean",       "icc",
+  "MitoBodycountByMitocount_mean", "asc_mito/processed_data/datasets/TOM20_finalfig.csv",     "MitoBodycountByMitocount_mean", "icc",
+  "betaGalAreaTotal_mean",         "asc_betagal/processed_data/datasets/betagal_finalfig.csv", "betaGalAreaTotal_mean",         "betagal",
+  "NucAreaTotal_norm_mean",        "asc_betagal/processed_data/datasets/betagal_finalfig.csv", "NucAreaTotal_norm_mean",        "betagal",
+  "Mitophagy_fraction_area",       "asc_sensors/processed_data/datasets/Sensors_finalfig.csv", "Mitophagy_fraction_area",       "livecell"
 )
 
 for (d in c("processed_data/datasets", "processed_data/results"))
   dir.create(d, recursive = TRUE, showWarnings = FALSE)
 
-read_panel <- function(root, folder, prefix, panel) {
-  p <- file.path(root, folder, "processed_data", "datasets",
-                 paste0(prefix, "_", panel, "_fields.csv"))
-  if (!file.exists(p)) stop("Panel table not found (knit the panel script first): ", p)
-  read.csv(p, check.names = FALSE, stringsAsFactors = FALSE)
+read_stage1 <- function(file) {
+  p <- file.path(S1, file)
+  if (!file.exists(p)) stop("Stage-1 table not found (knit the 01_assay_datasets script first): ", p)
+  a <- read.csv(p, check.names = FALSE, stringsAsFactors = FALSE)
+  a[, nzchar(names(a)) & !is.na(names(a)), drop = FALSE]  # drop the unnamed row-number column written by write.csv()
 }
 
 well_key <- function(a) {
   if ("folder_id" %in% names(a)) paste(a$folder_id, a$Well) else
   if ("Barcode" %in% names(a))   paste(a$Barcode, a$Well) else
   if ("PlateID" %in% names(a))   paste(a$dataset, a$PlateID, a$Well) else
-  if ("Plate_number" %in% names(a)) paste(a$Plate_number, a$Replicate_number) else a$Well
+  if ("Plate_number" %in% names(a)) paste(a$Plate_number, a$Replicate_number) else
+  if (all(c("Plate", "Replicate") %in% names(a))) paste(a$Plate, a$Replicate) else a$Well
 }
 
 geo_mean_pos <- function(x) {
@@ -66,7 +68,7 @@ geo_mean_pos <- function(x) {
   if (length(p)) exp(mean(log(p))) else 0
 }
 sample_values <- function(src_row) {
-  a <- read_panel(src_row$root, src_row$folder, src_row$prefix, src_row$panel)
+  a <- read_stage1(src_row$file)
   a$value <- a[[src_row$column]]
   a$WellKey <- well_key(a)
   a %>%
